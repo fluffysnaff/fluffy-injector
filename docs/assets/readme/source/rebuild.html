@@ -1,0 +1,96 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Rebuild while the DLL is loaded</title>
+<style>
+  @font-face { font-family: "Geist"; src: url("fonts/Geist.woff2"); font-weight: 100 900; }
+  @font-face { font-family: "Geist Mono"; src: url("fonts/GeistMono.woff2"); font-weight: 100 900; }
+  :root {
+    --ground: linear-gradient(180deg, #17111f 0%, #0f0c16 100%); --rim: rgba(255, 255, 255, .09);
+    --ink: #f4eefb; --soft: #a79bb8; --line: rgba(255, 255, 255, .13);
+    --bad: #ff8f86; --good: #6fe9ff;
+  }
+  :root[data-theme="light"] {
+    --ground: linear-gradient(180deg, #fff7fb 0%, #ffe6f2 100%); --rim: rgba(92, 24, 72, .14);
+    --ink: #2a1030; --soft: #7c5a7c; --line: rgba(92, 24, 72, .18);
+    --bad: #b3202a; --good: #00658f;
+  }
+  html, body { margin: 0; background: transparent; }
+  #frame { position: relative; width: 1280px; height: 520px; overflow: hidden; border-radius: 16px; background: var(--ground); background-clip: padding-box; color: var(--ink); font-family: "Geist"; }
+  #frame::after { content: ""; position: absolute; inset: 0; border-radius: 16px; box-shadow: inset 0 0 0 1px var(--rim); }
+  canvas, svg { position: absolute; left: 0; top: 0; width: 1280px; height: 520px; }
+  #seam { position: absolute; left: 640px; top: 48px; width: 1px; height: 424px; background: var(--line); }
+  .half { position: absolute; top: 0; width: 640px; height: 520px; text-align: center; }
+  .half + .half { left: 640px; }
+  h2 { position: absolute; left: 0; top: 40px; width: 640px; margin: 0; font: 650 30px/40px "Geist"; letter-spacing: -.02em; }
+  .name { position: absolute; top: 320px; transform: translateX(-50%); font: 600 22px/28px "Geist Mono"; letter-spacing: -.02em; white-space: nowrap; }
+  .out { position: absolute; left: 0; top: 376px; width: 640px; }
+  .out p { margin: 0; font: 450 20px/28px "Geist"; color: var(--soft); }
+  .out code { display: block; margin-top: 4px; font: 600 22px/32px "Geist Mono"; letter-spacing: -.02em; white-space: pre; }
+  .bad code { color: var(--bad); } .good code { color: var(--good); }
+</style>
+<div id="frame">
+  <canvas id="left" width="2560" height="1040"></canvas>
+  <canvas id="right" width="2560" height="1040"></canvas>
+  <svg viewBox="0 0 1280 520" id="labels" aria-hidden="true"></svg>
+  <div id="seam"></div>
+  <div class="half bad">
+    <h2>Plain inject</h2>
+    <div class="name" style="left:320px">demo_target.exe</div>
+    <div class="out"><p>Rebuild while the program runs</p><code>LINK : fatal error LNK1104:
+cannot open file 'overlay.dll'</code></div>
+  </div>
+  <div class="half good">
+    <h2>Copy on inject</h2>
+    <div class="name" style="left:440px">demo_target.exe</div>
+    <div class="out"><p>Rebuild while the program runs</p><code>build exit code 0,
+program still running</code></div>
+  </div>
+</div>
+<script src="fur.js"></script>
+<script>
+const light = new URLSearchParams(location.search).get("theme") === "light";
+if (light) document.documentElement.dataset.theme = "light";
+
+const PAD = { w: 272, h: 164, y: 118 }, CARD = { w: 184, h: 88 };
+const HOLD = 10; // the held card is this much larger on each side, because the fur covers its edge
+const middle = PAD.y + PAD.h / 2, cardTop = middle - CARD.h / 2;
+
+function slab(c, x, y, grow = 0) { // one DLL: a cartridge of the syringe's fluid with a cut corner
+  x -= grow; y -= grow;
+  const w = CARD.w + 2 * grow, h = CARD.h + 2 * grow, r = 10, cut = 20, g = c.createLinearGradient(0, y, 0, y + h);
+  g.addColorStop(0, "#9ffaff"); g.addColorStop(.5, "#3fdcff"); g.addColorStop(1, "#2aa6ff");
+  c.beginPath(); c.moveTo(x + r, y); c.lineTo(x + w - cut, y); c.lineTo(x + w, y + cut);
+  c.arcTo(x + w, y + h, x + w - r, y + h, r); c.arcTo(x, y + h, x, y + h - r, r); c.arcTo(x, y, x + r, y, r); c.closePath();
+  c.save(); c.shadowColor = light ? "rgba(116,36,96,.34)" : "rgba(0,0,0,.6)"; c.shadowBlur = 36; c.shadowOffsetY = 16; c.fillStyle = g; c.fill(); c.restore();
+}
+
+function half(id, padX, held, free) {
+  const cv = document.getElementById(id), c = cv.getContext("2d");
+  growFur(cv, { light, strands: 150000, shape(m) { m.beginPath(); m.roundRect(padX, PAD.y, PAD.w, PAD.h, 64); m.fill(); } });
+  c.globalCompositeOperation = "source-over"; c.filter = "none"; c.globalAlpha = 1;
+  c.save(); c.scale(2, 2); slab(c, held, cardTop, HOLD); if (free !== undefined) slab(c, free, cardTop); c.restore();
+  gripEdge(cv, { x: held - HOLD, y: cardTop - HOLD, w: CARD.w + 2 * HOLD, h: CARD.h + 2 * HOLD, light });
+}
+
+const label = (x, name, note) => `
+  <text x="${x + CARD.w / 2}" y="${middle - 2}" text-anchor="middle" font-family="Geist Mono" font-weight="600" font-size="20" letter-spacing="-.4" fill="#04202f">${name}</text>
+  <text x="${x + CARD.w / 2}" y="${middle + 22}" text-anchor="middle" font-family="Geist" font-weight="500" font-size="19" fill="#04202f">${note}</text>`;
+
+(async () => {
+  await Promise.all(["650 28px Geist", "600 22px 'Geist Mono'"].map(f => document.fonts.load(f)));
+  await document.fonts.ready;
+  const leftPad = 320 - PAD.w / 2, rightPad = 640 + 440 - PAD.w / 2, inset = (PAD.w - CARD.w) / 2, original = 640 + 40;
+  half("left", leftPad, leftPad + inset);
+  half("right", rightPad, rightPad + inset, original);
+  const from = original + CARD.w, to = rightPad - 28;
+  document.getElementById("labels").innerHTML = `
+    <path d="M${from + 8} ${middle}H${to}M${to - 9} ${middle - 9}l9 9l-9 9" fill="none" stroke="var(--ink)" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+    <text x="${(from + 8 + to) / 2}" y="${middle - 18}" text-anchor="middle" font-family="Geist" font-weight="600" font-size="19" fill="var(--ink)">copy</text>
+    ${label(leftPad + inset, "overlay.dll", "your build, locked")}
+    ${label(original, "overlay.dll", "your build, free")}
+    ${label(rightPad + inset, "overlay-*.dll", "temporary copy")}`;
+  window.ready = true;
+})();
+</script>
+</html>

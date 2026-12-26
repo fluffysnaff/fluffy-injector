@@ -1,0 +1,112 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Fluffy Injector hero</title>
+<style>
+  @font-face { font-family: "Fredoka"; src: url("fonts/Fredoka.woff2"); font-weight: 300 700; }
+  @font-face { font-family: "Geist"; src: url("fonts/Geist.woff2"); font-weight: 100 900; }
+  @font-face { font-family: "Geist Mono"; src: url("fonts/GeistMono.woff2"); font-weight: 100 900; }
+  :root {
+    --ground: linear-gradient(180deg, #17111f 0%, #0f0c16 100%);
+    --rim: rgba(255, 255, 255, .09);
+    --ink: #f4eefb; --soft: #a79bb8;
+    --steel-a: #ffffff; --steel-b: #b9b3c9; --steel-c: #6f6885;
+    --glass: rgba(255, 255, 255, .10); --glass-line: rgba(255, 255, 255, .55);
+    --shade: rgba(0, 0, 0, .55);
+  }
+  :root[data-theme="light"] {
+    --ground: linear-gradient(180deg, #fff7fb 0%, #ffe6f2 100%);
+    --rim: rgba(92, 24, 72, .14);
+    --ink: #2a1030; --soft: #7c5a7c;
+    --steel-a: #ffffff; --steel-b: #a9a2bd; --steel-c: #5d5673;
+    --glass: rgba(255, 255, 255, .72); --glass-line: rgba(70, 52, 104, .55);
+    --shade: rgba(116, 36, 96, .28);
+  }
+  html, body { margin: 0; background: transparent; }
+  #frame {
+    position: relative; width: 1280px; height: 420px; overflow: hidden;
+    border-radius: 16px; background: var(--ground); background-clip: padding-box;
+    font-family: "Geist"; color: var(--ink);
+  }
+  #frame::after { content: ""; position: absolute; inset: 0; border-radius: 16px; box-shadow: inset 0 0 0 1px var(--rim); }
+  canvas, svg { position: absolute; inset: 0; width: 1280px; height: 420px; }
+  .cap { position: absolute; top: 320px; text-align: center; white-space: nowrap; }
+  .cap b { display: block; font: 600 26px/32px "Geist Mono"; letter-spacing: -.02em; }
+  .cap span { display: block; font: 450 20px/28px "Geist"; color: var(--soft); }
+</style>
+<div id="frame">
+  <canvas id="fur" width="2560" height="840"></canvas>
+  <svg id="syringe" viewBox="0 0 1280 420" aria-hidden="true">
+    <defs>
+      <linearGradient id="steel" x1="0" y1="0" x2="0" y2="1">
+        <stop offset="0" stop-color="var(--steel-b)"/><stop offset=".28" stop-color="var(--steel-a)"/>
+        <stop offset=".62" stop-color="var(--steel-b)"/><stop offset="1" stop-color="var(--steel-c)"/>
+      </linearGradient>
+      <linearGradient id="fluid" x1="0" y1="0" x2="0" y2="1">
+        <stop offset="0" stop-color="#9ffaff"/><stop offset=".5" stop-color="#3fdcff"/><stop offset="1" stop-color="#2aa6ff"/>
+      </linearGradient>
+      <linearGradient id="rubber" x1="0" y1="0" x2="0" y2="1">
+        <stop offset="0" stop-color="#5a5270"/><stop offset=".3" stop-color="#3a3350"/><stop offset="1" stop-color="#1b162a"/>
+      </linearGradient>
+      <filter id="drop" x="-10%" y="-40%" width="120%" height="220%">
+        <feDropShadow dx="0" dy="14" stdDeviation="14" flood-color="var(--shade)" flood-opacity="1"/>
+      </filter>
+    </defs>
+    <g id="body" filter="url(#drop)"></g>
+  </svg>
+  <div class="cap" id="capA"><b>notepad.exe</b><span>a running process</span></div>
+  <div class="cap" id="capB"><b>hooks.dll</b><span>your code, loaded into it</span></div>
+</div>
+<script src="fur.js"></script>
+<script>
+const light = new URLSearchParams(location.search).get("theme") === "light";
+if (light) document.documentElement.dataset.theme = "light";
+
+// One vertical axis for the needle; everything on the syringe is centred on it.
+const AXIS = 176, WORD = { x: 60, size: 248, base: 242, track: 15, weight: 600 };
+const TIP = { x: 672, y: AXIS };
+
+function drawFur() {
+  const word = growFur(document.getElementById("fur"), {
+    light, hit: TIP, reach: 112, strands: 210000,
+    shape(c) {
+      c.font = `${WORD.weight} ${WORD.size}px Fredoka`;
+      // Fredoka's "l" has a foot that reads as a capital L in fur, so its plain "I" stem stands in for it.
+      let pen = WORD.x;
+      for (const letter of "fIuffy") { c.fillText(letter, pen, WORD.base); pen += c.measureText(letter).width + WORD.track; }
+    },
+  });
+  return word;
+}
+
+function drawSyringe() {
+  const x0 = 792, x1 = 1144, h = 116, top = AXIS - h / 2, stop = 1100; // barrel left, right, height, fluid end
+  const ticks = Array.from({ length: 21 }, (_, i) => { const x = x0 + 14 + i * 14, big = i % 5 === 0;
+    return `<path d="M${x} ${top + 5}v${big ? 16 : 9}" stroke="#06324c" stroke-opacity="${big ? .8 : .5}" stroke-width="2"/>`; }).join("");
+  document.getElementById("body").innerHTML = `
+    <path d="M${TIP.x - 8} ${AXIS + 2.5}L${TIP.x + 20} ${AXIS - 4}H760V${AXIS + 4}H${TIP.x + 14}Z" fill="url(#steel)"/>
+    <path d="M750 ${AXIS - 11}h20l10 -12h12v46h-12l-10 -12h-20z" fill="url(#steel)"/>
+    <rect x="${stop + 20}" y="${AXIS - 13}" width="${1212 - stop - 20}" height="26" fill="url(#steel)"/>
+    <rect x="1208" y="${AXIS - 48}" width="16" height="96" rx="6" fill="url(#steel)"/>
+    <rect x="${x0}" y="${top}" width="${x1 - x0}" height="${h}" rx="18" fill="var(--glass)"/>
+    <path d="M${stop} ${top + 5}H${x0 + 18}a13 13 0 0 0 -13 13V${top + h - 18}a13 13 0 0 0 13 13H${stop}Z" fill="url(#fluid)"/>
+    ${ticks}
+    <path d="M${stop} ${top + 5}h20v${h - 10}h-20z" fill="url(#rubber)"/>
+    <path d="M${stop + 7} ${top + 5}v${h - 10}M${stop + 13} ${top + 5}v${h - 10}" stroke="#000" stroke-opacity=".35" stroke-width="2"/>
+    <text x="${(x0 + stop) / 2 + 2}" y="${AXIS + 29}" text-anchor="middle" font-family="Geist" font-weight="700" font-size="76" letter-spacing="-3" fill="#04202f">injector</text>
+    <rect x="${x0 + 1}" y="${top + 1}" width="${x1 - x0 - 2}" height="${h - 2}" rx="17" fill="none" stroke="var(--glass-line)" stroke-width="2"/>
+    <rect x="${x1 - 6}" y="${AXIS - 86}" width="16" height="172" rx="6" fill="url(#steel)"/>`;
+  return { left: x0, right: x1 };
+}
+
+(async () => {
+  await Promise.all(["700 80px Fredoka", "700 80px Geist", "450 20px Geist", "600 26px 'Geist Mono'"].map(f => document.fonts.load(f)));
+  await document.fonts.ready;
+  const word = drawFur();
+  const barrel = drawSyringe();
+  const place = (id, mid) => { const el = document.getElementById(id); el.style.left = `${Math.round(mid - el.offsetWidth / 2)}px`; };
+  place("capA", (word.left + word.right) / 2); place("capB", (barrel.left + barrel.right) / 2);
+  window.ready = true;
+})();
+</script>
+</html>
