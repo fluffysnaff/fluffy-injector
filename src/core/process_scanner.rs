@@ -4,7 +4,9 @@ use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
 use std::os::windows::ffi::OsStringExt;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
+use std::sync::Arc;
 use std::time::Duration;
 use taut::Waker;
 use windows::core::{Owned, PWSTR};
@@ -16,8 +18,13 @@ use windows::Win32::System::Threading::{
     OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
 };
 
-const SCAN_INTERVAL: Duration = Duration::from_millis(500);
 const PATH_BUFFER_SIZE: usize = 32_768;
+
+/// Messages the UI sends to the scan thread.
+pub(crate) enum ScanControl {
+    /// Scan again now, without waiting out the current interval.
+    Nudge,
+}
 
 #[derive(Default)]
 struct Scanner {
@@ -43,7 +50,11 @@ impl Scanner {
     }
 }
 
-pub(crate) fn scan_loop(tx: Sender<BackgroundMessage>, stop: Receiver<()>) {
+pub(crate) fn scan_loop(
+    tx: Sender<BackgroundMessage>,
+    control: Receiver<ScanControl>,
+    interval_ms: Arc<AtomicU64>,
+) {
     let mut scanner = Scanner {
         path_buffer: vec![0; PATH_BUFFER_SIZE],
         ..Default::default()
@@ -56,8 +67,12 @@ pub(crate) fn scan_loop(tx: Sender<BackgroundMessage>, stop: Receiver<()>) {
             }
             Waker.wake();
         }
-        if stop.recv_timeout(SCAN_INTERVAL) != Err(RecvTimeoutError::Timeout) {
-            break;
+        let wait = Duration::from_millis(interval_ms.load(Ordering::Relaxed).max(1));
+        match control.recv_timeout(wait) {
+            // A nudge or the interval both mean: scan again.
+            Ok(ScanControl::Nudge) | Err(RecvTimeoutError::Timeout) => {}
+            // The UI dropped its sender: the app is closing.
+            Err(RecvTimeoutError::Disconnected) => break,
         }
     }
 }

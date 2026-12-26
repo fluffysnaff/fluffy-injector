@@ -2,11 +2,13 @@ use crate::core::{
     icon_loader::{self, IconData, IconRequest},
     injector, process_scanner,
 };
-use crate::models::{Config, Dll, Notice, ProcessInfo, StoredPlacement, ToastLevel};
+use crate::models::{Config, Dll, InjectionMethod, Notice, ProcessInfo, StoredPlacement, ToastLevel};
 use crate::settings::SettingsWriter;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
+use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 use taut::{FileDialog, Picture, Theme, Ui, Waker};
@@ -14,6 +16,11 @@ use taut::{FileDialog, Picture, Theme, Ui, Waker};
 const BACKGROUND_BATCH: usize = 16;
 const MAX_ICON_REQUESTS: usize = 24;
 const WORKER_CHECK: Duration = Duration::from_millis(150);
+// Scan the process list often while the window is in use, slower when it is not,
+// and barely at all while minimized: nobody is watching an idle background app.
+const SCAN_FOCUSED_MS: u64 = 500;
+const SCAN_BACKGROUND_MS: u64 = 2_000;
+const SCAN_MINIMIZED_MS: u64 = 5_000;
 
 pub(crate) enum BackgroundMessage {
     Processes(Vec<ProcessInfo>),
@@ -62,7 +69,9 @@ pub(crate) struct InjectorApp {
     background_rx: Receiver<BackgroundMessage>,
     background_tx: Sender<BackgroundMessage>,
     icon_worker: Option<icon_loader::Worker>,
-    scan_stop: Option<Sender<()>>,
+    scan_control: Option<Sender<process_scanner::ScanControl>>,
+    scan_interval: Arc<AtomicU64>,
+    was_focused: bool,
     injection: Option<Receiver<InjectionResult>>,
 }
 
@@ -93,7 +102,9 @@ impl InjectorApp {
             background_rx,
             background_tx,
             icon_worker: None,
-            scan_stop: None,
+            scan_control: None,
+            scan_interval: Arc::new(AtomicU64::new(SCAN_FOCUSED_MS)),
+            was_focused: true,
             injection: None,
         }
     }
@@ -101,13 +112,15 @@ impl InjectorApp {
     pub(crate) fn describe(&mut self, ui: &mut Ui) {
         ui.theme = self.theme;
         let held_close = self.hold_close_for_save(ui);
-        if self.scan_stop.is_none() {
-            let (stop_tx, stop_rx) = mpsc::channel();
-            self.scan_stop = Some(stop_tx);
+        if self.scan_control.is_none() {
+            let (control_tx, control_rx) = mpsc::channel();
+            self.scan_control = Some(control_tx);
             let process_tx = self.background_tx.clone();
-            thread::spawn(move || process_scanner::scan_loop(process_tx, stop_rx));
+            let interval = Arc::clone(&self.scan_interval);
+            thread::spawn(move || process_scanner::scan_loop(process_tx, control_rx, interval));
             self.icon_worker = Some(icon_loader::Worker::spawn());
         }
+        self.update_scan_rate(ui);
         let mut received = 0;
         while received < BACKGROUND_BATCH {
             let Ok(message) = self.background_rx.try_recv() else {
@@ -169,6 +182,26 @@ impl InjectorApp {
         let now = Instant::now();
         self.notices.retain(|notice| notice.expires > now);
         crate::ui::show_notices(ui, &self.notices, now);
+    }
+
+    /// Match the scan cadence to whether the user can see the window, and scan
+    /// at once when it regains focus so a restarted target appears immediately.
+    fn update_scan_rate(&mut self, ui: &mut Ui) {
+        let focused = ui.window_focused();
+        let interval = if ui.window_minimized() {
+            SCAN_MINIMIZED_MS
+        } else if focused {
+            SCAN_FOCUSED_MS
+        } else {
+            SCAN_BACKGROUND_MS
+        };
+        self.scan_interval.store(interval, Ordering::Relaxed);
+        if focused && !self.was_focused {
+            if let Some(control) = &self.scan_control {
+                let _ = control.send(process_scanner::ScanControl::Nudge);
+            }
+        }
+        self.was_focused = focused;
     }
 
     fn apply_background_message(&mut self, ui: &mut Ui, message: BackgroundMessage) {
@@ -470,10 +503,12 @@ impl InjectorApp {
         }
         let copy = self.config.copy_dll_on_inject;
         let randomize = self.config.randomize_dll_name;
+        let method = self.config.method;
+        let erase = self.config.erase_pe_header;
         let (tx, rx) = mpsc::channel();
         self.injection = Some(rx);
         thread::spawn(move || {
-            let _ = tx.send(inject_dlls(pid, &dlls, copy, randomize));
+            let _ = tx.send(inject_dlls(pid, &dlls, method, copy, randomize, erase));
             Waker.wake();
         });
     }
@@ -532,11 +567,18 @@ impl InjectorApp {
     }
 }
 
-fn inject_dlls(pid: u32, dlls: &[String], copy: bool, randomize: bool) -> InjectionResult {
+fn inject_dlls(
+    pid: u32,
+    dlls: &[String],
+    method: InjectionMethod,
+    copy: bool,
+    randomize: bool,
+    erase: bool,
+) -> InjectionResult {
     let mut failures = Vec::new();
     let mut cleanup_warnings = Vec::new();
     for path in dlls {
-        let (result, warning) = injector::inject_dll(pid, path, copy, randomize);
+        let (result, warning) = injector::inject_dll(pid, path, method, copy, randomize, erase);
         cleanup_warnings.extend(warning);
         if let Err(error) = result {
             let name = Path::new(path)

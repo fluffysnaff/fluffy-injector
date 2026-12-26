@@ -12,6 +12,55 @@ pub(crate) const MIN_WINDOW_SIZE: [f32; 2] = [420.0, 300.0];
 pub(crate) const APP_NAME: &str = "Fluffy Injector";
 pub(crate) const DEFAULT_SPLIT_RATIO: f32 = 0.42;
 
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+pub(crate) enum InjectionMethod {
+    /// CreateRemoteThread calling LoadLibraryW. Simple and compatible.
+    #[default]
+    Standard,
+    /// NtCreateThreadEx calling LoadLibraryW. Skips the CreateRemoteThread shim.
+    NtCreateThreadEx,
+    /// Redirect an existing target thread to call LoadLibraryW, then restore it.
+    /// Creates no new thread.
+    ThreadHijack,
+    /// Queue an APC that calls LoadLibraryW; it runs when a thread goes alertable.
+    QueueUserApc,
+    /// Load through ntdll's LdrLoadDll, below the kernel32 LoadLibrary layer.
+    LdrLoadDll,
+    /// Build and relocate the image here, then run it in the target without the
+    /// Windows loader. Leaves no module entry and never locks the DLL file.
+    ManualMap,
+}
+
+impl InjectionMethod {
+    pub(crate) const ALL: [Self; 6] = [
+        Self::Standard,
+        Self::NtCreateThreadEx,
+        Self::ThreadHijack,
+        Self::QueueUserApc,
+        Self::LdrLoadDll,
+        Self::ManualMap,
+    ];
+
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::Standard => "Standard (LoadLibrary)",
+            Self::NtCreateThreadEx => "Stealth thread (NtCreateThreadEx)",
+            Self::ThreadHijack => "Thread hijack",
+            Self::QueueUserApc => "Queue user APC",
+            Self::LdrLoadDll => "LdrLoadDll",
+            Self::ManualMap => "Manual map",
+        }
+    }
+
+    pub(crate) fn index(self) -> usize {
+        Self::ALL.iter().position(|&m| m == self).unwrap_or(0)
+    }
+
+    pub(crate) fn from_index(index: usize) -> Self {
+        Self::ALL.get(index).copied().unwrap_or_default()
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub(crate) struct Config {
     pub dlls: Vec<Dll>,
@@ -20,6 +69,10 @@ pub(crate) struct Config {
     pub copy_dll_on_inject: bool,
     #[serde(default)]
     pub randomize_dll_name: bool,
+    #[serde(default)]
+    pub erase_pe_header: bool,
+    #[serde(default)]
+    pub method: InjectionMethod,
     /// Fraction of the body width used by the process list (0..=1).
     #[serde(default = "default_split_ratio")]
     pub split_ratio: f32,
@@ -49,6 +102,8 @@ impl Default for Config {
             last_selected_app: None,
             copy_dll_on_inject: false,
             randomize_dll_name: false,
+            erase_pe_header: false,
+            method: InjectionMethod::default(),
             split_ratio: DEFAULT_SPLIT_RATIO,
             favorites: Vec::new(),
             blocked: Vec::new(),

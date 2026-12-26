@@ -1,5 +1,5 @@
 use crate::app::InjectorApp;
-use crate::models::{Dll, Notice, ProcessInfo, ToastLevel, DEFAULT_SPLIT_RATIO};
+use crate::models::{Dll, InjectionMethod, Notice, ProcessInfo, ToastLevel, DEFAULT_SPLIT_RATIO};
 use std::borrow::Cow;
 use std::path::Path;
 use std::time::Instant;
@@ -454,13 +454,44 @@ fn apply_dll_action(app: &mut InjectorApp, action: DllAction) -> bool {
 
 fn dll_footer(ui: &mut Ui, app: &mut InjectorApp) -> bool {
     ui.separator();
+
+    let labels = InjectionMethod::ALL.map(|method| method.label());
+    let mut method_index = app.config.method.index();
+    ui.row().gap(6.0).align(Align::Start, Align::Center).open();
+    ui.text("Method", ui.theme.font, ui.theme.text_dim);
+    let method = ui.combo(&mut method_index, &labels);
+    ui.tooltip(
+        &method,
+        "Standard and Stealth call LoadLibrary. Manual map loads the DLL without the \
+         Windows loader, so it leaves no module entry and never locks the file.",
+    );
+    ui.close();
+    let method_changed = method.changed;
+    if method_changed {
+        app.config.method = InjectionMethod::from_index(method_index);
+    }
+
+    // Copy and random only affect the loader-based methods; manual map never
+    // touches the file on disk, and offers header cloaking instead.
+    let manual_map = app.config.method == InjectionMethod::ManualMap;
+    let mut options_changed = false;
     ui.wrapping_row().gap(6.0).open();
-    let copy = ui.checkbox(&mut app.config.copy_dll_on_inject, "Copy on inject");
-    ui.tooltip(&copy, "Keeps the original DLL free for rebuilding.");
-    ui.set_enabled(app.config.copy_dll_on_inject);
-    let random = ui.checkbox(&mut app.config.randomize_dll_name, "Random name");
-    ui.set_enabled(true);
-    ui.tooltip(&random, "Gives the copied DLL a random name.");
+    if manual_map {
+        let erase = ui.checkbox(&mut app.config.erase_pe_header, "Erase PE headers");
+        ui.tooltip(
+            &erase,
+            "Wipes the mapped DLL's PE headers after load, so a scanner cannot read them.",
+        );
+        options_changed |= erase.changed;
+    } else {
+        let copy = ui.checkbox(&mut app.config.copy_dll_on_inject, "Copy on inject");
+        ui.tooltip(&copy, "Keeps the original DLL free for rebuilding.");
+        ui.set_enabled(app.config.copy_dll_on_inject);
+        let random = ui.checkbox(&mut app.config.randomize_dll_name, "Random name");
+        ui.set_enabled(true);
+        ui.tooltip(&random, "Gives the copied DLL a random name.");
+        options_changed |= copy.changed || random.changed;
+    }
     ui.close();
 
     let count = app.selected_dlls().count();
@@ -493,7 +524,7 @@ fn dll_footer(ui: &mut Ui, app: &mut InjectorApp) -> bool {
         app.config.dlls.retain(|dll| !dll.selected);
         app.add_toast(ToastLevel::Info, format!("Removed {count} DLL(s)."));
     }
-    copy.changed || random.changed || remove
+    options_changed || remove || method_changed
 }
 
 fn footer_button(ui: &mut Ui, across: bool, label: &str, enabled: bool) -> bool {
