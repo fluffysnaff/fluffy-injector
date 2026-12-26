@@ -191,9 +191,9 @@ impl Config {
         };
         config.ui.set_preset(config.ui.preset());
         config.ui.set_density(config.ui.effective_density());
-        let material = config.ui.effective_material();
-        config.ui.glass_material = Some(material.id().into());
-        config.ui.set_opacity(config.ui.effective_opacity());
+        let surface = config.ui.effective_surface();
+        config.ui.glass_material = Some(surface.id().into());
+        config.ui.glass_opacity = None;
         config.ui.set_blur(config.ui.effective_blur());
         sort_names(&mut config.blocked);
         sort_names(&mut config.favorites);
@@ -385,7 +385,7 @@ mod tests {
         fs::write(
             &settings,
             r#"(dlls:[],last_selected_app:None,window:None,
-                ui:(theme_mode:Light,glass_intensity:Some(99.0),glass_material:Some("clear"),
+                ui:(theme_mode:Light,glass_intensity:Some(99.0),glass_material:Some("smoked"),
                     glass_opacity:Some(0.1),density:Some("compact")))"#,
         )
         .unwrap();
@@ -393,8 +393,8 @@ mod tests {
         assert_eq!(config.ui.style_preset, "daylight");
         assert_eq!(config.ui.density.as_deref(), Some("compact"));
         assert_eq!(config.ui.glass_intensity, Some(24.0));
-        assert_eq!(config.ui.glass_material.as_deref(), Some("clear"));
-        assert_eq!(config.ui.glass_opacity, Some(0.42));
+        assert_eq!(config.ui.glass_material.as_deref(), Some("quiet"));
+        assert_eq!(config.ui.glass_opacity, None);
     }
 
     #[test]

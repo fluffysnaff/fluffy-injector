@@ -214,7 +214,6 @@ impl InjectorApp {
             process_icon: &process_icon,
             module_icon: self.dll_icon(),
             app_icon: self.app_icon(),
-            live_backdrop: true,
             now,
         };
 

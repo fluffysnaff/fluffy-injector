@@ -76,7 +76,11 @@ One executable under 2 MB is both the desktop app and the command line.
 ## It follows your program through restarts
 
 <p align="center">
-  <img src="assets/screenshot.png" alt="Fluffy Injector with a favorite process selected, two DLLs checked, and Copy on inject turned on" width="682">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/readme/app-dark.png">
+    <source media="(prefers-color-scheme: light)" srcset="docs/assets/readme/app-light.png">
+    <img src="assets/screenshot.png" alt="Fluffy Injector with notepad.exe targeted, two DLLs checked, Standard method selected, and Copy on inject turned on" width="840">
+  </picture>
 </p>
 
 Your program crashed and restarted? The process list refreshes twice a second, and Fluffy Injector selects the new process by name. If several processes share the name, it asks you to choose.

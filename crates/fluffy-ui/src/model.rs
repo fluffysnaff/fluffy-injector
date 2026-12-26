@@ -161,59 +161,45 @@ pub const ACCENT_SWATCHES: [(u32, u32, &str); 7] = [
 ];
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub enum GlassMaterial {
-    Clear,
-    Smoked,
+pub enum SurfaceStyle {
     #[default]
-    Frosted,
+    Ambient,
+    Quiet,
     Solid,
 }
 
-impl GlassMaterial {
-    pub const ALL: [Self; 4] = [Self::Clear, Self::Smoked, Self::Frosted, Self::Solid];
+impl SurfaceStyle {
+    pub const ALL: [Self; 3] = [Self::Ambient, Self::Quiet, Self::Solid];
 
     pub fn id(self) -> &'static str {
         match self {
-            Self::Clear => "clear",
-            Self::Smoked => "smoked",
-            Self::Frosted => "frosted",
+            Self::Ambient => "ambient",
+            Self::Quiet => "quiet",
             Self::Solid => "solid",
         }
     }
 
     pub fn from_id(id: &str) -> Self {
         match id {
-            "clear" => Self::Clear,
-            "smoked" => Self::Smoked,
-            "frosted" => Self::Frosted,
+            "ambient" | "frosted" | "clear" => Self::Ambient,
+            "quiet" | "smoked" => Self::Quiet,
             "solid" => Self::Solid,
-            _ => Self::Frosted,
+            _ => Self::Ambient,
         }
     }
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Clear => "Clear",
-            Self::Smoked => "Smoked",
-            Self::Frosted => "Frosted",
+            Self::Ambient => "Ambient",
+            Self::Quiet => "Quiet",
             Self::Solid => "Solid",
         }
     }
 
-    pub fn default_opacity(self) -> f32 {
+    pub fn blur_radius(self) -> f32 {
         match self {
-            Self::Clear => 0.66,
-            Self::Smoked => 0.80,
-            Self::Frosted => DEFAULT_GLASS_OPACITY,
-            Self::Solid => 1.0,
-        }
-    }
-
-    pub fn default_blur(self) -> f32 {
-        match self {
-            Self::Clear => 10.0,
-            Self::Smoked => 14.0,
-            Self::Frosted => DEFAULT_GLASS_BLUR,
+            Self::Ambient => DEFAULT_GLASS_BLUR,
+            Self::Quiet => 10.0,
             Self::Solid => 0.0,
         }
     }
@@ -249,8 +235,8 @@ impl UiPrefs {
             theme_mode: ThemeMode::Dark,
             style_preset: StylePreset::Dusk.id().into(),
             glass_intensity: Some(DEFAULT_GLASS_BLUR),
-            glass_material: Some(GlassMaterial::Frosted.id().into()),
-            glass_opacity: Some(DEFAULT_GLASS_OPACITY),
+            glass_material: Some(SurfaceStyle::Ambient.id().into()),
+            glass_opacity: None,
             density: Some(Density::Comfortable.id().into()),
             accent_index: None,
         }
@@ -287,46 +273,23 @@ impl UiPrefs {
         self.density = Some(density.id().into());
     }
 
-    pub fn effective_material(&self) -> GlassMaterial {
+    pub fn effective_surface(&self) -> SurfaceStyle {
         self.glass_material
             .as_deref()
-            .map(GlassMaterial::from_id)
-            .unwrap_or(GlassMaterial::Frosted)
+            .map(SurfaceStyle::from_id)
+            .unwrap_or(SurfaceStyle::Ambient)
     }
 
-    pub fn set_material(&mut self, material: GlassMaterial) {
-        self.glass_material = Some(material.id().into());
-        self.glass_opacity = Some(material.default_opacity());
-        self.glass_intensity = Some(material.default_blur());
-    }
-
-    pub fn effective_opacity(&self) -> f32 {
-        let material = self.effective_material();
-        if material == GlassMaterial::Solid {
-            return 1.0;
-        }
-        match self.glass_opacity {
-            Some(v) if v.is_finite() => v.clamp(0.42, 1.0),
-            _ => material.default_opacity(),
-        }
-    }
-
-    pub fn set_opacity(&mut self, opacity: f32) {
-        let clamped = if opacity.is_finite() {
-            opacity.clamp(0.42, 1.0)
-        } else {
-            self.effective_material().default_opacity()
-        };
-        if self.effective_material() == GlassMaterial::Solid && clamped < 0.99 {
-            self.glass_material = Some(GlassMaterial::Frosted.id().into());
-        }
-        self.glass_opacity = Some(clamped);
+    pub fn set_surface(&mut self, surface: SurfaceStyle) {
+        self.glass_material = Some(surface.id().into());
+        self.glass_intensity = Some(surface.blur_radius());
+        self.glass_opacity = None;
     }
 
     pub fn effective_blur(&self) -> f32 {
         match self.glass_intensity {
             Some(v) if v.is_finite() => v.clamp(0.0, 24.0),
-            _ => DEFAULT_GLASS_BLUR,
+            _ => self.effective_surface().blur_radius(),
         }
     }
 
@@ -353,8 +316,7 @@ impl UiPrefs {
 
     pub fn is_recommended(&self) -> bool {
         self.preset() == StylePreset::Dusk
-            && self.effective_material() == GlassMaterial::Frosted
-            && (self.effective_opacity() - DEFAULT_GLASS_OPACITY).abs() < 0.015
+            && self.effective_surface() == SurfaceStyle::Ambient
             && self.effective_density() == Density::Comfortable
             && (self.effective_blur() - DEFAULT_GLASS_BLUR).abs() < 0.25
             && self.accent_index.is_none()
@@ -384,8 +346,6 @@ pub struct UiView<'a> {
     pub process_icon: &'a dyn Fn(&str) -> Option<Picture>,
     pub module_icon: Option<Picture>,
     pub app_icon: Option<Picture>,
-    /// True when hosted inside a real transparent desktop window (`Window::transparent = true`).
-    pub live_backdrop: bool,
     pub now: Instant,
 }
 

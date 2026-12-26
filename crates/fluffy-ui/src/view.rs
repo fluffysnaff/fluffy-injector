@@ -1,8 +1,8 @@
 use crate::backdrop::BackdropCache;
 use crate::icons::{self, BRAND_EMBLEM_SVG};
 use crate::model::{
-    Density, GlassMaterial, ModuleEntry, Notice, NoticeLevel, ProcessEntry, StylePreset,
-    UiCommand, UiPrefs, UiView, ACCENT_SWATCHES, DEFAULT_WINDOW_SIZE, MIN_WINDOW_SIZE,
+    Density, ModuleEntry, Notice, NoticeLevel, ProcessEntry, StylePreset, SurfaceStyle, UiCommand,
+    UiPrefs, UiView, ACCENT_SWATCHES, DEFAULT_WINDOW_SIZE, MIN_WINDOW_SIZE,
 };
 use crate::text;
 use crate::theme::{palette, theme, Metrics, Palette};
@@ -19,12 +19,12 @@ pub enum ActiveTab {
     #[default]
     Inject,
     Processes,
-    Appearance,
 }
 
 #[derive(Default)]
 pub struct UiState {
     pub active_tab: ActiveTab,
+    pub appearance_open: bool,
     pub process_search: String,
     pub process_filter_tab: usize, // 0 = All, 1 = Pinned
     pub module_menu: Option<usize>,
@@ -95,7 +95,7 @@ pub fn window_config<'a>(title: &'a str, placement: Option<WindowPlacement>) -> 
         min_height: MIN_WINDOW_SIZE[1],
         screen: Some(0),
         frameless: true,
-        transparent: true,
+        transparent: false,
         backdrop: Backdrop::None,
         renderer: Renderer::Auto,
         ..Default::default()
@@ -105,21 +105,12 @@ pub fn window_config<'a>(title: &'a str, placement: Option<WindowPlacement>) -> 
 
 pub fn show(ui: &mut Ui, state: &mut UiState, view: &UiView<'_>) -> Vec<UiCommand> {
     let emblem = state.ensure_resources(ui);
-    let mut t = theme(view.prefs);
-    if view.live_backdrop {
-        // Keep the root page transparent so per-pixel glass opacity and rounded window corners show cleanly.
-        t.bg = Color::NONE;
-    }
-    ui.theme = t;
+    ui.theme = theme(view.prefs);
     let p = palette(view.prefs);
     let m = Metrics::for_density(view.prefs.effective_density());
-    let material = view.prefs.effective_material();
-    let opacity = view.prefs.effective_opacity();
-    let blur = view.prefs.effective_blur();
+    let surface = view.prefs.effective_surface();
     state.rebuild_rows(view.processes);
-    let backdrop_pic = state
-        .backdrop
-        .ensure(ui, p, material, opacity, blur, view.live_backdrop);
+    let backdrop_pic = state.backdrop.ensure(ui, p, surface);
 
     let mut commands = Vec::new();
 
@@ -134,21 +125,24 @@ pub fn show(ui: &mut Ui, state: &mut UiState, view: &UiView<'_>) -> Vec<UiComman
     if ui.popup_anchor().is_none() {
         if ui.keys("Ctrl+1") {
             state.active_tab = ActiveTab::Inject;
+            state.appearance_open = false;
             ui.rerun();
         } else if ui.keys("Ctrl+2") {
             state.active_tab = ActiveTab::Processes;
+            state.appearance_open = false;
             ui.rerun();
-        } else if ui.keys("Ctrl+3") {
-            state.active_tab = ActiveTab::Appearance;
+        } else if ui.keys("Ctrl+,") {
+            state.appearance_open = !state.appearance_open;
             ui.rerun();
         } else if ui.keys("Ctrl+F") || ui.keys("Ctrl+K") {
             state.active_tab = ActiveTab::Processes;
+            state.appearance_open = false;
             state.focus_search_next = true;
             ui.rerun();
         } else if view.can_run && !selected_paths.is_empty() && ui.keys("Ctrl+Enter") {
             commands.push(UiCommand::RunModules(selected_paths.clone()));
-        } else if state.active_tab == ActiveTab::Appearance && ui.key(Key::Escape, Mods::NONE) {
-            state.active_tab = ActiveTab::Inject;
+        } else if state.appearance_open && ui.key(Key::Escape, Mods::NONE) {
+            state.appearance_open = false;
             ui.rerun();
         }
     }
@@ -157,33 +151,19 @@ pub fn show(ui: &mut Ui, state: &mut UiState, view: &UiView<'_>) -> Vec<UiComman
         ui.wake_after(expires.saturating_duration_since(view.now));
     }
 
-    // Root: full-window atmospheric frosted glass stack with rounded corners when floating.
+    // Root: GPU-accelerated opaque frameless studio shell (native Win11 rounded corners + shadow).
     let size = ui.size();
-    let maximized = ui.window_placement().is_some_and(|w| w.maximized);
-    let win_radius = if view.live_backdrop && !maximized {
-        12.0
-    } else {
-        0.0
-    };
-    let mut root = ui
-        .el()
+    ui.el()
         .flow(Flow::Stack)
         .align(Align::Spread, Align::Spread)
         .grow()
-        .radius(win_radius)
-        .clip();
-    if !view.live_backdrop {
-        root = root.fill(p.ground);
-    } else if !maximized {
-        root = root.border(p.window_border, 1.0);
-    }
-    root.open();
+        .fill(p.ground)
+        .open();
 
-    // Layer 0: Smooth cached atmospheric frosted glass field (translucent when live_backdrop = true).
+    // Layer 0: Smooth cached studio atmospheric surface picture.
     ui.el()
         .picture(backdrop_pic)
         .size(size.w.max(1.0), size.h.max(1.0))
-        .radius(win_radius)
         .show();
 
     // Layer 1: Main vertical shell (48px Title Bar + Content Area).
@@ -197,9 +177,9 @@ pub fn show(ui: &mut Ui, state: &mut UiState, view: &UiView<'_>) -> Vec<UiComman
         .clip()
         .open();
 
-    // Primary content view
+    // Primary workspace view (only true views live in tabs)
     match state.active_tab {
-        ActiveTab::Inject | ActiveTab::Appearance => {
+        ActiveTab::Inject => {
             inject_view(ui, state, view, p, m, &selected_paths, &mut commands);
         }
         ActiveTab::Processes => {
@@ -207,8 +187,8 @@ pub fn show(ui: &mut Ui, state: &mut UiState, view: &UiView<'_>) -> Vec<UiComman
         }
     }
 
-    // Floating Appearance Studio sheet overlaid on the right (Lull studio-tide pattern)
-    if state.active_tab == ActiveTab::Appearance {
+    // Anchored Appearance popover triggered from the dedicated titlebar button (never a tab)
+    if state.appearance_open {
         appearance_sheet_overlay(ui, state, view.prefs, p, &mut commands);
     }
 
@@ -232,44 +212,113 @@ fn title_bar(
     emblem: Option<Drawing>,
     commands: &mut Vec<UiCommand>,
 ) {
-    let compact = ui.size().w < 740.0;
+    let win_w = ui.size().w;
+    let wide = win_w >= 780.0;
     let bar = ui
         .title_bar()
         .height(TITLEBAR_HEIGHT)
         .fill(p.titlebar_bg)
         .border_bottom(p.titlebar_border)
-        .pad((16.0, 0.0, 4.0, 0.0))
-        .gap(12.0)
+        .pad((16.0, 0.0, 6.0, 0.0))
+        .gap(8.0)
         .intercept_close(true)
         .show(|ui| {
-            // Left: Brand emblem + wordmark + vertical hairline + Target Switcher Chip
-            ui.row().gap(10.0).align(Align::Start, Align::Center).open();
+            // Left track: compensate for the 132px native window controls on wide windows so the
+            // center [Inject | Processes] switcher aligns to the true geometric center of the window.
+            let left_w = if win_w >= 820.0 {
+                Length::Px((win_w * 0.5 - 104.0).max(200.0))
+            } else {
+                Length::Grow(1.0)
+            };
+            ui.row()
+                .w(left_w)
+                .gap(10.0)
+                .align(Align::Start, Align::Center)
+                .clip()
+                .open();
             if let Some(pic) = view.app_icon {
-                ui.el().picture(pic).size(22.0, 22.0).radius(5.0).clip().show();
+                ui.el().picture(pic).size(20.0, 20.0).radius(5.0).clip().show();
             } else if let Some(drawing) = emblem {
                 ui.el().drawing(drawing, Color::WHITE).size(20.0, 20.0).show();
             }
             ui.text(view.app_title, text::strong(14.5), p.ink);
 
-            if !compact {
-                ui.el()
-                    .size(1.0, 14.0)
-                    .fill(p.hairline)
-                    .show();
+            if wide {
+                ui.el().size(1.0, 14.0).fill(p.hairline).show();
                 titlebar_target_chip(ui, state, view, p);
             }
             ui.close();
 
-            ui.spacer();
-
-            // Center: Calm Lull-style 3-view segmented navigation bar
+            // Center: 2 true workspace views (Inject | Processes)
             top_nav_segmented(ui, state, view, p);
 
-            ui.spacer();
+            // Right: Dedicated Appearance popover trigger + hairline divider before window controls
+            ui.row()
+                .w(Length::Grow(1.0))
+                .gap(8.0)
+                .align(Align::End, Align::Center)
+                .open();
+            titlebar_appearance_btn(ui, state, wide, p);
+            ui.el().size(1.0, 14.0).fill(p.hairline).show();
+            ui.close();
         });
 
     if bar.controls.close.clicked {
         commands.push(UiCommand::RequestClose);
+    }
+}
+
+fn titlebar_appearance_btn(ui: &mut Ui, state: &mut UiState, wide: bool, p: Palette) {
+    let key = "tb_appearance_btn";
+    let resp = ui.press(ui.id(key));
+    let h = ui.spring(ui.id((key, "h")), resp.hovered as u8 as f32, Spring::SNAPPY);
+    let open = state.appearance_open;
+
+    let fill = if open {
+        p.accent_soft
+    } else {
+        Color::NONE.lerp(p.control_hover, h)
+    };
+    let border = if open {
+        p.accent_border
+    } else {
+        Color::NONE.lerp(p.hairline, h)
+    };
+    let ink = if open {
+        if p.is_light { p.accent } else { p.ink }
+    } else {
+        p.ink_dim.lerp(p.ink, h)
+    };
+
+    let mut btn = ui
+        .row()
+        .key(key)
+        .h(Length::Px(28.0))
+        .gap(6.0)
+        .align(Align::Center, Align::Center)
+        .fill(fill)
+        .border(border, 1.0)
+        .radius(7.0)
+        .sense()
+        .focusable();
+    if wide {
+        btn = btn.pad((9.0, 0.0, 10.0, 0.0));
+    } else {
+        btn = btn.w(Length::Px(28.0));
+    }
+    btn.open();
+    ui.el().icon(icons::APPEARANCE, 13.5, ink).show();
+    if wide {
+        ui.text("Appearance", text::medium(12.0), ink);
+    }
+    ui.close();
+
+    ui.tooltip(&resp, "Appearance & theme (Ctrl+,)");
+    ui.tell(&resp, Role::Button, Some(open), "Appearance");
+
+    if resp.clicked {
+        state.appearance_open = !state.appearance_open;
+        ui.rerun();
     }
 }
 
@@ -335,6 +384,7 @@ fn titlebar_target_chip(ui: &mut Ui, state: &mut UiState, view: &UiView<'_>, p: 
         } else {
             ActiveTab::Processes
         };
+        state.appearance_open = false;
         ui.rerun();
     }
 }
@@ -343,7 +393,6 @@ fn top_nav_segmented(ui: &mut Ui, state: &mut UiState, view: &UiView<'_>, p: Pal
     let items = [
         (ActiveTab::Inject, view.primary_action_label),
         (ActiveTab::Processes, "Processes"),
-        (ActiveTab::Appearance, "Appearance"),
     ];
 
     ui.row()
@@ -376,11 +425,11 @@ fn top_nav_segmented(ui: &mut Ui, state: &mut UiState, view: &UiView<'_>, p: Pal
         ui.row()
             .key(key)
             .h(Length::Px(26.0))
-            .pad((14.0, 0.0))
+            .pad((16.0, 0.0))
             .align(Align::Center, Align::Center)
             .fill(fill)
             .border(border, if selected { 1.0 } else { 0.0 })
-            .radius(6.0)
+            .radius(5.5)
             .sense()
             .focusable()
             .open();
@@ -388,8 +437,9 @@ fn top_nav_segmented(ui: &mut Ui, state: &mut UiState, view: &UiView<'_>, p: Pal
         ui.close();
         ui.tell(&resp, Role::Tab, Some(selected), label);
 
-        if resp.clicked && !selected {
+        if resp.clicked {
             state.active_tab = tab;
+            state.appearance_open = false;
             ui.rerun();
         }
     }
@@ -1633,7 +1683,8 @@ fn process_row_full(
     );
 }
 
-/// Lull `studio-tide.png`-inspired floating Appearance Studio sheet overlaid on the live workspace.
+/// Anchored Appearance popover triggered from the titlebar Appearance button.
+/// Compact natural height (~312 px) so all controls fit cleanly even at MIN_WINDOW_SIZE (620x460).
 fn appearance_sheet_overlay(
     ui: &mut Ui,
     state: &mut UiState,
@@ -1644,64 +1695,66 @@ fn appearance_sheet_overlay(
     let mut next = prefs.clone();
     let mut changed = false;
 
+    let avail_h = (ui.size().h - TITLEBAR_HEIGHT - 24.0).max(240.0);
+
     ui.row()
         .grow()
-        .pad((16.0, 14.0, 16.0, 16.0))
+        .pad((14.0, 10.0, 14.0, 14.0))
         .align(Align::End, Align::Start)
         .open();
 
-    // Clicking the left open area closes the studio sheet cleanly.
+    // Clicking the backdrop outside the popover closes it cleanly.
     let dismiss = ui.el().grow().sense().show();
     if dismiss.clicked {
-        state.active_tab = ActiveTab::Inject;
+        state.appearance_open = false;
         ui.rerun();
     }
 
-    let sheet_blur = if prefs.effective_material() == GlassMaterial::Solid {
-        0.0
-    } else {
-        prefs.effective_blur().max(10.0)
-    };
-    let sheet_shadow = Shadow::drop(28.0, p.shadow.with_alpha(if p.is_light { 0.22 } else { 0.55 }))
-        .offset(0.0, 10.0)
+    let surface = prefs.effective_surface();
+    let sheet_blur = surface.blur_radius();
+    let sheet_shadow = Shadow::drop(26.0, p.shadow.with_alpha(if p.is_light { 0.20 } else { 0.52 }))
+        .offset(0.0, 8.0)
         .spread(-2.0);
 
     let mut sheet = ui
         .column()
-        .w(Length::Px(352.0))
+        .w(Length::Px(336.0))
+        .max(336.0, avail_h)
         .pad(16.0)
-        .gap(13.0)
+        .gap(14.0)
         .fill(p.sheet_bg)
         .border(p.sheet_border, 1.0)
         .radius(14.0)
-        .shadow_with(sheet_shadow);
+        .shadow_with(sheet_shadow)
+        .clip();
     if sheet_blur > 0.0 {
         sheet = sheet.backdrop_blur(sheet_blur);
     }
     sheet.open();
 
-    // Header: Appearance + Reset to recommended
+    // Header: Appearance + compact Reset pill
     ui.row()
         .w(Length::Grow(1.0))
         .align(Align::Start, Align::Center)
         .open();
-    ui.text("Appearance", text::strong(15.5), p.ink);
+    ui.text("Appearance", text::strong(15.0), p.ink);
     ui.spacer();
     let reset_resp = subtle_pill_btn(
         ui,
         "studio_reset",
         Some(icons::RESET),
-        "Reset to recommended",
+        "Reset",
         p,
         false,
     );
+    ui.tooltip(&reset_resp, "Reset to recommended defaults");
     if reset_resp.clicked && !prefs.is_recommended() {
         next = UiPrefs::recommended();
         changed = true;
     }
     ui.close();
 
-    // Theme 4-card grid (Dusk, Tide, Obsidian, Daylight — Lull style!)
+    // 1. Theme (4 equal miniature cards, flush edge-to-edge)
     ui.column().w(Length::Grow(1.0)).gap(7.0).open();
     ui.text("Theme", text::medium(12.0), p.ink_dim);
     ui.row().w(Length::Grow(1.0)).gap(8.0).open();
@@ -1726,13 +1779,12 @@ fn appearance_sheet_overlay(
             .focusable()
             .open();
 
-        // Miniature rendered app card
         ui.el()
             .flow(Flow::Stack)
             .align(Align::Spread, Align::Spread)
             .w(Length::Grow(1.0))
-            .h(Length::Px(42.0))
-            .radius(9.0)
+            .h(Length::Px(40.0))
+            .radius(8.0)
             .clip()
             .open();
 
@@ -1742,7 +1794,7 @@ fn appearance_sheet_overlay(
             .gradient_along(
                 135.0,
                 &[
-                    (0.0, sp.accent.with_alpha(if sp.is_light { 0.18 } else { 0.28 })),
+                    (0.0, sp.accent.with_alpha(if sp.is_light { 0.18 } else { 0.26 })),
                     (1.0, sp.ok.with_alpha(0.14)),
                 ],
             )
@@ -1759,29 +1811,30 @@ fn appearance_sheet_overlay(
             .align(Align::Start, Align::Center)
             .open();
         ui.el()
-            .size(20.0, 4.5)
-            .radius(2.5)
+            .size(18.0, 4.0)
+            .radius(2.0)
             .fill(sp.ink.with_alpha(0.85))
             .show();
         ui.spacer();
         ui.el()
-            .size(12.0, 5.5)
-            .radius(3.0)
+            .size(11.0, 5.0)
+            .radius(2.5)
             .fill(sp.accent)
             .show();
         ui.close();
         ui.el()
             .w(Length::Grow(1.0))
-            .h(Length::Px(12.0))
-            .radius(4.0)
+            .h(Length::Px(11.0))
+            .radius(3.5)
             .fill(sp.card_bg)
             .border(sp.card_border, 1.0)
             .show();
         ui.close();
-        // Top-layer crisp selection ring so inner fills never obscure the border
+
+        // Crisp top-layer selection ring
         ui.el()
             .grow()
-            .radius(9.0)
+            .radius(8.0)
             .border(
                 if is_active { p.accent } else { p.card_border },
                 if is_active { 1.75 } else { 1.0 },
@@ -1800,7 +1853,7 @@ fn appearance_sheet_overlay(
             if is_active { p.ink } else { p.ink_dim },
         );
         if preset == StylePreset::Dusk {
-            ui.el().size(4.5, 4.5).radius(3.0).fill(p.accent).show();
+            ui.el().size(4.0, 4.0).radius(2.0).fill(p.accent).show();
         }
         ui.close();
 
@@ -1816,14 +1869,14 @@ fn appearance_sheet_overlay(
     ui.close();
     ui.close();
 
-    // Glass Material 4-card grid (Clear, Smoked, Frosted, Solid — Lull studio pattern)
+    // 2. Surface (3 honest studio finishes: Ambient, Quiet, Solid)
     ui.column().w(Length::Grow(1.0)).gap(7.0).open();
-    ui.text("Glass", text::medium(12.0), p.ink_dim);
+    ui.text("Surface", text::medium(12.0), p.ink_dim);
     ui.row().w(Length::Grow(1.0)).gap(8.0).open();
-    let active_mat = prefs.effective_material();
-    for mat in GlassMaterial::ALL {
-        let is_active = mat == active_mat;
-        let key = ("studio_glass", mat.id());
+    let active_surface = prefs.effective_surface();
+    for style in SurfaceStyle::ALL {
+        let is_active = style == active_surface;
+        let key = ("studio_surface", style.id());
         let resp = ui.press(ui.id(key));
 
         ui.column()
@@ -1839,63 +1892,52 @@ fn appearance_sheet_overlay(
             .flow(Flow::Stack)
             .align(Align::Spread, Align::Spread)
             .w(Length::Grow(1.0))
-            .h(Length::Px(34.0))
-            .radius(8.0)
+            .h(Length::Px(30.0))
+            .radius(7.0)
             .clip()
             .open();
 
-        // Ambient wallpaper gradient behind the material preview tile
-        ui.el()
-            .grow()
-            .gradient_along(
-                130.0,
-                &[
-                    (0.0, p.accent),
-                    (0.55, Color::rgb(0x38bdf8)),
-                    (1.0, p.ok),
-                ],
-            )
-            .show();
-
-        // Material veil representing Clear / Smoked / Frosted / Solid opacity & frost
-        let veil_alpha = match mat {
-            GlassMaterial::Clear => if p.is_light { 0.42 } else { 0.36 },
-            GlassMaterial::Smoked => if p.is_light { 0.68 } else { 0.68 },
-            GlassMaterial::Frosted => if p.is_light { 0.78 } else { 0.72 },
-            GlassMaterial::Solid => 1.0,
-        };
-        ui.el()
-            .grow()
-            .fill(p.ground.with_alpha(veil_alpha))
-            .show();
-
-        if mat == GlassMaterial::Frosted {
-            ui.el()
-                .grow()
-                .gradient_along(
-                    180.0,
-                    &[
-                        (0.0, Color::rgba(255, 255, 255, if p.is_light { 60 } else { 28 })),
-                        (1.0, Color::rgba(255, 255, 255, 0)),
-                    ],
-                )
-                .show();
+        ui.el().grow().fill(p.ground).show();
+        match style {
+            SurfaceStyle::Ambient => {
+                ui.el()
+                    .grow()
+                    .gradient_along(
+                        130.0,
+                        &[
+                            (0.0, p.accent.with_alpha(if p.is_light { 0.30 } else { 0.34 })),
+                            (0.6, Color::rgb(0x38bdf8).with_alpha(if p.is_light { 0.22 } else { 0.22 })),
+                            (1.0, p.ground),
+                        ],
+                    )
+                    .show();
+            }
+            SurfaceStyle::Quiet => {
+                ui.el()
+                    .grow()
+                    .gradient_along(
+                        150.0,
+                        &[
+                            (0.0, p.accent.with_alpha(if p.is_light { 0.12 } else { 0.14 })),
+                            (1.0, p.ground),
+                        ],
+                    )
+                    .show();
+            }
+            SurfaceStyle::Solid => {}
         }
-
-        // Top-layer crisp selection ring
         ui.el()
             .grow()
-            .radius(8.0)
+            .radius(7.0)
             .border(
                 if is_active { p.accent } else { p.card_border },
                 if is_active { 1.75 } else { 1.0 },
             )
             .show();
-
         ui.close(); // stack
 
         ui.text(
-            mat.label(),
+            style.label(),
             if is_active {
                 text::strong(11.5)
             } else {
@@ -1904,64 +1946,22 @@ fn appearance_sheet_overlay(
             if is_active { p.ink } else { p.ink_dim },
         );
         ui.close();
-        ui.tell(&resp, Role::RadioButton, Some(is_active), mat.label());
+        ui.tell(&resp, Role::RadioButton, Some(is_active), style.label());
 
         if resp.clicked && !is_active {
-            next.set_material(mat);
+            next.set_surface(style);
             changed = true;
         }
     }
     ui.close();
     ui.close();
 
-    // Opacity (Tint) + Frost sliders side by side
-    ui.row().w(Length::Grow(1.0)).gap(14.0).open();
-
-    // Left slider: Opacity
-    ui.column().w(Length::Grow(1.0)).gap(5.0).open();
-    let mut opacity = prefs.effective_opacity();
-    let opacity_pct = (opacity * 100.0).round() as u32;
-    ui.row()
-        .w(Length::Grow(1.0))
-        .align(Align::Start, Align::Center)
-        .open();
-    ui.text("Opacity", text::medium(12.0), p.ink_dim);
-    ui.spacer();
-    ui.text(&format!("{opacity_pct}%"), text::mono(11.0), p.ink_dim);
-    ui.close();
-    if ui.slider(&mut opacity, 0.42..=1.0).changed {
-        next.set_opacity(opacity);
-        changed = true;
-    }
-    ui.close();
-
-    // Right slider: Frost
-    ui.column().w(Length::Grow(1.0)).gap(5.0).open();
-    let mut blur = prefs.effective_blur();
-    let blur_px = blur.round() as u32;
-    ui.row()
-        .w(Length::Grow(1.0))
-        .align(Align::Start, Align::Center)
-        .open();
-    ui.text("Frost", text::medium(12.0), p.ink_dim);
-    ui.spacer();
-    ui.text(&format!("{blur_px} px"), text::mono(11.0), p.ink_dim);
-    ui.close();
-    if ui.slider(&mut blur, 0.0..=24.0).changed {
-        next.set_blur(blur);
-        changed = true;
-    }
-    ui.close();
-
-    ui.close(); // sliders row
-
-    // Accent 7 Circular Swatches (Lull studio-tide pattern)
+    // 3. Accent (7 circular swatches distributed flush edge-to-edge)
     ui.column().w(Length::Grow(1.0)).gap(7.0).open();
     ui.text("Accent", text::medium(12.0), p.ink_dim);
     ui.row()
         .w(Length::Grow(1.0))
-        .gap(9.0)
-        .align(Align::Start, Align::Center)
+        .align(Align::Spread, Align::Center)
         .open();
     let active_accent = prefs.effective_accent_index();
     for (idx, &(dark_hex, light_hex, name)) in ACCENT_SWATCHES.iter().enumerate() {
@@ -1986,7 +1986,7 @@ fn appearance_sheet_overlay(
             .size(20.0, 20.0)
             .radius(10.0)
             .fill(swatch)
-            .border(Color::rgba(255, 255, 255, 40), 1.0)
+            .border(Color::rgba(255, 255, 255, 45), 1.0)
             .show();
         ui.close();
         ui.tooltip(&resp, name);
@@ -2000,21 +2000,59 @@ fn appearance_sheet_overlay(
     ui.close();
     ui.close();
 
-    // Density selector
-    ui.column().w(Length::Grow(1.0)).gap(6.0).open();
+    // 4. Density (custom full-width segmented pill matching top navigation)
+    ui.column().w(Length::Grow(1.0)).gap(7.0).open();
     ui.text("Density", text::medium(12.0), p.ink_dim);
-    let mut density_idx = usize::from(prefs.effective_density() == Density::Compact);
-    if ui
-        .segmented(&mut density_idx, &["Comfortable", "Compact"])
-        .changed
-    {
-        next.set_density(if density_idx == 1 {
-            Density::Compact
+    let current_density = prefs.effective_density();
+    ui.row()
+        .w(Length::Grow(1.0))
+        .h(Length::Px(32.0))
+        .pad(3.0)
+        .gap(2.0)
+        .align(Align::Center, Align::Center)
+        .fill(p.control_bg)
+        .border(p.hairline, 1.0)
+        .radius(8.0)
+        .open();
+    for (density, label) in [
+        (Density::Comfortable, "Comfortable"),
+        (Density::Compact, "Compact"),
+    ] {
+        let selected = current_density == density;
+        let key = ("studio_density", label);
+        let resp = ui.press(ui.id(key));
+        let h = ui.spring(ui.id((key, "h")), resp.hovered as u8 as f32, Spring::SNAPPY);
+        let fill = if selected {
+            p.control_active
         } else {
-            Density::Comfortable
-        });
-        changed = true;
+            Color::NONE.lerp(p.control_hover, h)
+        };
+        let border = if selected { p.card_border } else { Color::NONE };
+        let ink = if selected {
+            p.ink
+        } else {
+            p.ink_dim.lerp(p.ink, h)
+        };
+        ui.row()
+            .key(key)
+            .w(Length::Grow(1.0))
+            .h(Length::Px(26.0))
+            .align(Align::Center, Align::Center)
+            .fill(fill)
+            .border(border, if selected { 1.0 } else { 0.0 })
+            .radius(5.5)
+            .sense()
+            .focusable()
+            .open();
+        ui.text(label, text::medium(12.0), ink);
+        ui.close();
+        ui.tell(&resp, Role::RadioButton, Some(selected), label);
+        if resp.clicked && !selected {
+            next.set_density(density);
+            changed = true;
+        }
     }
+    ui.close();
     ui.close();
 
     ui.close(); // sheet
@@ -2425,7 +2463,6 @@ mod tests {
                 process_icon: &no_icon,
                 module_icon: None,
                 app_icon: None,
-                live_backdrop: false,
                 now: Instant::now(),
             };
             let cmds = show(ui, &mut h.state, &view);
@@ -2470,20 +2507,27 @@ mod tests {
     }
 
     #[test]
-    fn appearance_studio_switches_theme_glass_and_resets_to_recommended() {
+    fn appearance_popover_opens_from_titlebar_button_and_resets_cleanly() {
         let mut window = trial();
         assert_eq!(window.app.prefs.preset(), StylePreset::Dusk);
-        assert_eq!(window.app.prefs.effective_material(), GlassMaterial::Frosted);
-        window.press(Role::Tab, "Appearance");
+        assert_eq!(
+            window.app.prefs.effective_surface(),
+            SurfaceStyle::Ambient
+        );
+        assert!(!window.app.state.appearance_open);
+        // Appearance is a dedicated button, not a workspace tab.
+        assert!(!window.has(Role::Tab, "Appearance"));
+        window.press(Role::Button, "Appearance");
+        assert!(window.app.state.appearance_open);
         window.press(Role::RadioButton, "Daylight");
         assert_eq!(window.app.prefs.preset(), StylePreset::Daylight);
-        window.press(Role::RadioButton, "Clear");
-        assert_eq!(window.app.prefs.effective_material(), GlassMaterial::Clear);
-        assert!(window.app.prefs.effective_opacity() < 0.75);
+        window.press(Role::RadioButton, "Quiet");
+        assert_eq!(window.app.prefs.effective_surface(), SurfaceStyle::Quiet);
         window.press(Role::RadioButton, "Solid");
-        assert_eq!(window.app.prefs.effective_material(), GlassMaterial::Solid);
-        assert_eq!(window.app.prefs.effective_opacity(), 1.0);
-        window.press(Role::Button, "Reset to recommended");
+        assert_eq!(window.app.prefs.effective_surface(), SurfaceStyle::Solid);
+        window.press(Role::RadioButton, "Compact");
+        assert_eq!(window.app.prefs.effective_density(), Density::Compact);
+        window.press(Role::Button, "Reset");
         assert!(window.app.prefs.is_recommended());
     }
 

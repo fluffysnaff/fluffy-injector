@@ -118,7 +118,7 @@ pub fn palette(prefs: &UiPrefs) -> Palette {
     };
 
     let is_light = preset.is_light();
-    let material = prefs.effective_material();
+    let surface = prefs.effective_surface();
     let accent = if let Some(idx) = prefs.accent_index.filter(|&i| i < ACCENT_SWATCHES.len()) {
         let (dark_hex, light_hex, _) = ACCENT_SWATCHES[idx];
         Color::rgb(if is_light { light_hex } else { dark_hex })
@@ -127,18 +127,16 @@ pub fn palette(prefs: &UiPrefs) -> Palette {
     };
 
     let (card_a, dock_a, title_a) = if is_light {
-        match material {
-            crate::model::GlassMaterial::Clear => (160, 184, 108),
-            crate::model::GlassMaterial::Smoked => (196, 214, 138),
-            crate::model::GlassMaterial::Frosted => (208, 224, 148),
-            crate::model::GlassMaterial::Solid => (244, 250, 232),
+        match surface {
+            crate::model::SurfaceStyle::Ambient => (208, 224, 156),
+            crate::model::SurfaceStyle::Quiet => (228, 238, 196),
+            crate::model::SurfaceStyle::Solid => (248, 252, 240),
         }
     } else {
-        match material {
-            crate::model::GlassMaterial::Clear => (124, 152, 86),
-            crate::model::GlassMaterial::Smoked => (156, 184, 114),
-            crate::model::GlassMaterial::Frosted => (166, 194, 122),
-            crate::model::GlassMaterial::Solid => (224, 238, 210),
+        match surface {
+            crate::model::SurfaceStyle::Ambient => (166, 194, 128),
+            crate::model::SurfaceStyle::Quiet => (196, 214, 168),
+            crate::model::SurfaceStyle::Solid => (232, 242, 224),
         }
     };
 

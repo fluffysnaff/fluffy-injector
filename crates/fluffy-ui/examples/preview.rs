@@ -7,8 +7,8 @@
 //!   cargo run -p fluffy-ui --example preview -- --snapshot target/ui-snapshots
 
 use fluffy_ui::{
-    show, window_config, ActiveTab, GlassMaterial, ModeOptionSpec, ModeSpec, ModuleEntry, Notice,
-    NoticeLevel, ProcessEntry, StylePreset, UiCommand, UiPrefs, UiState, UiView,
+    show, window_config, ActiveTab, ModeOptionSpec, ModeSpec, ModuleEntry, Notice, NoticeLevel,
+    ProcessEntry, StylePreset, SurfaceStyle, UiCommand, UiPrefs, UiState, UiView,
     DEFAULT_SPLIT_RATIO, DEFAULT_WINDOW_SIZE, MIN_WINDOW_SIZE,
 };
 use std::collections::HashMap;
@@ -36,14 +36,16 @@ struct MockApp {
     prefs: UiPrefs,
     notices: Vec<Notice>,
     next_notice: u64,
-    live_backdrop: bool,
+    primary_label: &'static str,
+    primary_busy_label: &'static str,
     icons_loaded: bool,
     proc_icons: HashMap<String, Picture>,
     dll_icon: Option<Picture>,
+    app_icon: Option<Picture>,
 }
 
 impl MockApp {
-    fn populated(live_backdrop: bool) -> Self {
+    fn populated() -> Self {
         Self {
             state: UiState::new(),
             processes: vec![
@@ -183,11 +185,80 @@ impl MockApp {
             prefs: UiPrefs::default(),
             notices: Vec::new(),
             next_notice: 1,
-            live_backdrop,
+            primary_label: "Load",
+            primary_busy_label: "Loading…",
             icons_loaded: false,
             proc_icons: HashMap::new(),
             dll_icon: None,
+            app_icon: None,
         }
+    }
+
+    fn readme_showcase() -> Self {
+        let mut app = Self::populated();
+        app.primary_label = "Inject";
+        app.primary_busy_label = "Injecting…";
+        app.last_run_summary = Some("Injected 2 · 14 ms".into());
+        app.modes = vec![
+            ModeSpec {
+                id: "standard",
+                label: "Standard (LoadLibrary)",
+                short_label: "Standard",
+                description: "CreateRemoteThread calls LoadLibraryW.",
+                options: vec![
+                    ModeOptionSpec {
+                        id: "copy",
+                        label: "Copy on inject",
+                        description: "Keeps the original DLL free for rebuilding.",
+                        checked: true,
+                        enabled: true,
+                    },
+                    ModeOptionSpec {
+                        id: "unique_name",
+                        label: "Random name",
+                        description: "Gives the copied DLL a random name.",
+                        checked: false,
+                        enabled: true,
+                    },
+                ],
+            },
+            ModeSpec {
+                id: "stealth_thread",
+                label: "Stealth thread",
+                short_label: "Stealth",
+                description: "NtCreateThreadEx calls LoadLibraryW.",
+                options: vec![],
+            },
+            ModeSpec {
+                id: "thread_hijack",
+                label: "Thread hijack",
+                short_label: "Hijack",
+                description: "Redirects an existing target thread.",
+                options: vec![],
+            },
+            ModeSpec {
+                id: "queue_apc",
+                label: "Queue APC",
+                short_label: "APC",
+                description: "Queues a user-mode APC to target threads.",
+                options: vec![],
+            },
+            ModeSpec {
+                id: "ldr_load",
+                label: "Ldr load",
+                short_label: "Ldr",
+                description: "Calls ntdll!LdrLoadDll directly.",
+                options: vec![],
+            },
+            ModeSpec {
+                id: "manual_map",
+                label: "Manual map",
+                short_label: "Manual map",
+                description: "Maps and relocates the image without the Windows loader.",
+                options: vec![],
+            },
+        ];
+        app
     }
 
     fn ensure_mock_icons(&mut self, ui: &mut Ui) {
@@ -216,6 +287,9 @@ impl MockApp {
             ui.add_picture(32, mock_app_icon(0xdb2777, 0xf472b6, 0xfdf2f8)),
         );
         self.dll_icon = Some(ui.add_picture(32, mock_dll_icon()));
+        if let Some((w, px)) = taut::png::decode(include_bytes!("../../../assets/icon.png")) {
+            self.app_icon = Some(ui.add_picture(w, px));
+        }
     }
 
     fn add_notice(&mut self, level: NoticeLevel, message: impl Into<String>) {
@@ -262,16 +336,15 @@ impl MockApp {
                 && !self.scan_failed
                 && !self.is_busy
                 && self.selected_pid.is_some(),
-            primary_action_label: "Load",
-            primary_busy_label: "Loading…",
+            primary_action_label: self.primary_label,
+            primary_busy_label: self.primary_busy_label,
             last_run_summary: self.last_run_summary.as_deref(),
             notices: &self.notices,
             split_ratio: self.split_ratio,
             prefs: &self.prefs,
             process_icon: &process_icon,
             module_icon: self.dll_icon,
-            app_icon: None,
-            live_backdrop: self.live_backdrop,
+            app_icon: self.app_icon,
             now,
         };
         let commands = show(ui, &mut self.state, &view);
@@ -493,16 +566,19 @@ fn run_snapshots(out_dir: &Path) {
         ("dusk-100-home.png", DEFAULT_WINDOW_SIZE, 1.0, |_| {}),
         ("dusk-125-home.png", DEFAULT_WINDOW_SIZE, 1.25, |_| {}),
         ("dusk-100-appearance.png", DEFAULT_WINDOW_SIZE, 1.0, |app| {
-            app.state.active_tab = ActiveTab::Appearance;
+            app.state.appearance_open = true;
         }),
         ("dusk-125-appearance.png", DEFAULT_WINDOW_SIZE, 1.25, |app| {
-            app.state.active_tab = ActiveTab::Appearance;
+            app.state.appearance_open = true;
         }),
-        ("dusk-100-clear-glass.png", DEFAULT_WINDOW_SIZE, 1.0, |app| {
-            app.prefs.set_material(GlassMaterial::Clear);
+        ("dusk-100-narrow-appearance.png", MIN_WINDOW_SIZE, 1.0, |app| {
+            app.state.appearance_open = true;
+        }),
+        ("dusk-125-narrow-appearance.png", MIN_WINDOW_SIZE, 1.25, |app| {
+            app.state.appearance_open = true;
         }),
         ("dusk-100-solid.png", DEFAULT_WINDOW_SIZE, 1.0, |app| {
-            app.prefs.set_material(GlassMaterial::Solid);
+            app.prefs.set_surface(SurfaceStyle::Solid);
         }),
         ("daylight-100-home.png", DEFAULT_WINDOW_SIZE, 1.0, |app| {
             app.prefs.set_preset(StylePreset::Daylight);
@@ -514,7 +590,7 @@ fn run_snapshots(out_dir: &Path) {
     ];
 
     for (name, size, scale, setup) in variants {
-        let mut app = MockApp::populated(false);
+        let mut app = MockApp::populated();
         setup(&mut app);
         let path = out_dir.join(name);
         render_png(&mut app, *size, *scale, &path);
@@ -522,17 +598,40 @@ fn run_snapshots(out_dir: &Path) {
     }
 }
 
+fn run_readme_screenshots() {
+    let dark_path = Path::new("docs/assets/readme/app-dark.png");
+    let light_path = Path::new("docs/assets/readme/app-light.png");
+    let legacy_path = Path::new("assets/screenshot.png");
+
+    let mut dark = MockApp::readme_showcase();
+    render_png(&mut dark, DEFAULT_WINDOW_SIZE, 1.25, dark_path);
+    std::fs::copy(dark_path, legacy_path).expect("failed to copy screenshot to assets/");
+    println!("saved {} and {}", dark_path.display(), legacy_path.display());
+
+    let mut light = MockApp::readme_showcase();
+    light.prefs.set_preset(StylePreset::Daylight);
+    render_png(&mut light, DEFAULT_WINDOW_SIZE, 1.25, light_path);
+    println!("saved {}", light_path.display());
+}
+
 fn main() {
     let mut args = std::env::args().skip(1);
-    if args.next().as_deref() == Some("--snapshot") {
-        let dir = args
-            .next()
-            .unwrap_or_else(|| "target/ui-snapshots".to_string());
-        run_snapshots(Path::new(&dir));
-        return;
+    match args.next().as_deref() {
+        Some("--snapshot") => {
+            let dir = args
+                .next()
+                .unwrap_or_else(|| "target/ui-snapshots".to_string());
+            run_snapshots(Path::new(&dir));
+            return;
+        }
+        Some("--readme") => {
+            run_readme_screenshots();
+            return;
+        }
+        _ => {}
     }
 
-    let mut app = MockApp::populated(true);
+    let mut app = MockApp::populated();
     let window = window_config("Fluffy", None);
     taut::run(window, move |ui| app.describe(ui));
 }

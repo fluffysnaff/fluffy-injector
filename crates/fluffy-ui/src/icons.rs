@@ -48,3 +48,5 @@ pub const UPLOAD: Icon =
 pub const CLOSE_SM: Icon = Icon::line("M4.5 4.5l7 7M11.5 4.5l-7 7");
 pub const RESET: Icon =
     Icon::line("M3.2 7.5A4.8 4.8 0 1 1 4.6 11.2M3.2 4.2v3.3h3.3");
+pub const APPEARANCE: Icon =
+    Icon::line("M2.5 5h11M2.5 11h11M6 3.2v3.6M10 9.2v3.6");

@@ -2,6 +2,18 @@
 
 Changes that affect people who use or build Fluffy Injector. Dates are release tag dates.
 
+## 0.7.1 - 2026-12-26
+
+### Changed
+
+- Restored an opaque Direct3D GPU-accelerated frameless window with native Windows 11 rounded corners and drop shadow, replacing unblurred layered transparency with honest **Ambient**, **Quiet**, and **Solid** studio surface presets and GPU `backdrop_blur` on floating overlays.
+- Moved **Appearance** out of the workspace tab bar into a dedicated right-aligned titlebar button (`Ctrl+,`) anchored directly above its popover, leaving **Inject** and **Processes** centered across the window.
+- Updated README screenshots to dual-theme dark/light captures of the redesigned UI.
+
+### Fixed
+
+- Fixed the **Density** (`Comfortable` / `Compact`) control overflowing past the bottom of the Appearance popover and window at compact heights, and aligned the Accent swatches and Title Bar navigation optically.
+
 ## 0.7.0 - 2026-12-26
 
 ### Added
