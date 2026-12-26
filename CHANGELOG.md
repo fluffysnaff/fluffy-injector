@@ -2,6 +2,18 @@
 
 Changes that affect people who use or build Fluffy Injector. Dates are release tag dates.
 
+## 0.7.2 - 2026-12-26
+
+### Added
+
+- True Windows 11 hardware-accelerated frosted glass via a 2-layer WinRT DirectComposition host (`HostBackdropBrush` -> D2D1 `GaussianBlur` + `Saturation` + `Blend` behind a premultiplied D3D11 DXGI swap chain driven by `taut::Surface`), with automatic fallback to `taut::run` on unsupported systems.
+- Restored **Clear**, **Smoked**, **Frosted**, and **Solid** glass material presets plus live **Opacity** (`45%–100%`) and GPU **Frost** (`0–36 px`) sliders in the compact right-anchored **Appearance** popover (fitting cleanly even at minimum `620×460` window size).
+
+### Fixed
+
+- Removed stretched low-resolution noise grain and fake color orbs on the live glass path so the real GPU-blurred desktop shines cleanly through without overlay texture artifacts.
+- Fixed HiDPI startup sizing so saved logical window bounds scale cleanly to monitor DPI before creating the swap chain.
+
 ## 0.7.1 - 2026-12-26
 
 ### Changed

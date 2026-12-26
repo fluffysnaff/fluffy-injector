@@ -191,9 +191,9 @@ impl Config {
         };
         config.ui.set_preset(config.ui.preset());
         config.ui.set_density(config.ui.effective_density());
-        let surface = config.ui.effective_surface();
-        config.ui.glass_material = Some(surface.id().into());
-        config.ui.glass_opacity = None;
+        let material = config.ui.effective_material();
+        config.ui.glass_material = Some(material.id().into());
+        config.ui.set_opacity(config.ui.effective_opacity());
         config.ui.set_blur(config.ui.effective_blur());
         sort_names(&mut config.blocked);
         sort_names(&mut config.favorites);
@@ -392,9 +392,9 @@ mod tests {
         let (config, _) = Config::load_from(&settings, None).unwrap();
         assert_eq!(config.ui.style_preset, "daylight");
         assert_eq!(config.ui.density.as_deref(), Some("compact"));
-        assert_eq!(config.ui.glass_intensity, Some(24.0));
-        assert_eq!(config.ui.glass_material.as_deref(), Some("quiet"));
-        assert_eq!(config.ui.glass_opacity, None);
+        assert_eq!(config.ui.glass_intensity, Some(36.0));
+        assert_eq!(config.ui.glass_material.as_deref(), Some("smoked"));
+        assert_eq!(config.ui.glass_opacity, Some(0.45));
     }
 
     #[test]

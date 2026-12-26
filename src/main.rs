@@ -4,8 +4,10 @@
 mod app;
 mod cli;
 mod core;
+mod glass_host;
 mod models;
 mod settings;
+mod window_material;
 
 use crate::app::InjectorApp;
 use crate::models::{Config, APP_NAME};
@@ -45,12 +47,15 @@ fn run_gui() {
             height: place.height.max(MIN_WINDOW_SIZE[1]),
             maximized: place.maximized,
         });
-    // With no explicit icons, taut uses the multi-size icon embedded by build.rs.
-    let window = window_config(APP_NAME, placement);
     let mut app = InjectorApp::new(config);
     app.settings_writable = settings_writable;
     if let Some(warning) = warning {
         app.add_toast(NoticeLevel::Error, warning);
     }
-    taut::run(window, move |ui| app.describe(ui));
+    if let Err(mut fallback_app) = glass_host::run(APP_NAME, placement, app) {
+        fallback_app.live_backdrop = false;
+        fallback_app.use_host_file_picker = false;
+        let window = window_config(APP_NAME, placement);
+        taut::run(window, move |ui| fallback_app.describe(ui));
+    }
 }

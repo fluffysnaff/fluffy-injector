@@ -15,7 +15,7 @@ use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
-use taut::{FileDialog, Picture, Ui, Waker};
+use taut::{FileDialog, Picture, Ui};
 use windows::core::{w, PCWSTR};
 use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
@@ -71,6 +71,9 @@ pub(crate) struct InjectorApp {
     app_icon: Option<IconState>,
     dll_icon: Option<IconState>,
     pub settings_writable: bool,
+    pub live_backdrop: bool,
+    pub use_host_file_picker: bool,
+    pending_file_pick: bool,
     ui_state: UiState,
     notices: Vec<Notice>,
     next_notice: u64,
@@ -105,6 +108,9 @@ impl InjectorApp {
             app_icon: None,
             dll_icon: None,
             settings_writable: true,
+            live_backdrop: false,
+            use_host_file_picker: false,
+            pending_file_pick: false,
             ui_state: UiState::new(),
             notices: Vec::new(),
             next_notice: 0,
@@ -214,6 +220,7 @@ impl InjectorApp {
             process_icon: &process_icon,
             module_icon: self.dll_icon(),
             app_icon: self.app_icon(),
+            live_backdrop: self.live_backdrop,
             now,
         };
 
@@ -230,7 +237,29 @@ impl InjectorApp {
         }
 
         if !self.files.shown && ui.popup_anchor().is_none() && ui.keys("Ctrl+O") {
-            self.pick_dll();
+            self.pending_file_pick = true;
+        }
+        if std::mem::take(&mut self.pending_file_pick) {
+            if self.use_host_file_picker {
+                let folder = if self.files.folder.is_dir() {
+                    self.files.folder.clone()
+                } else {
+                    std::env::current_dir().unwrap_or_default()
+                };
+                if let Some(path) =
+                    crate::glass_host::pick_dll_file(ui.native_window_handle(), &folder)
+                {
+                    if let Some(parent) = path.parent() {
+                        self.files.folder = parent.to_path_buf();
+                    }
+                    if self.add_dll(path) {
+                        changed = true;
+                        ui.rerun();
+                    }
+                }
+            } else {
+                self.pick_dll();
+            }
         }
         if let Some(path) = ui.file_dialog(&mut self.files) {
             if self.add_dll(path) {
@@ -340,7 +369,7 @@ impl InjectorApp {
                 (true, true)
             }
             UiCommand::PickModule => {
-                self.pick_dll();
+                self.pending_file_pick = true;
                 (false, false)
             }
             UiCommand::DropModules(paths) => {
@@ -764,7 +793,7 @@ impl InjectorApp {
         self.injection_started = Some(Instant::now());
         thread::spawn(move || {
             let _ = tx.send(inject_dlls(pid, &dlls, method, copy, randomize, erase));
-            Waker.wake();
+            crate::glass_host::wake();
         });
     }
 

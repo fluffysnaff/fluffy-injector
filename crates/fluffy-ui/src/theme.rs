@@ -118,7 +118,7 @@ pub fn palette(prefs: &UiPrefs) -> Palette {
     };
 
     let is_light = preset.is_light();
-    let surface = prefs.effective_surface();
+    let material = prefs.effective_material();
     let accent = if let Some(idx) = prefs.accent_index.filter(|&i| i < ACCENT_SWATCHES.len()) {
         let (dark_hex, light_hex, _) = ACCENT_SWATCHES[idx];
         Color::rgb(if is_light { light_hex } else { dark_hex })
@@ -126,17 +126,20 @@ pub fn palette(prefs: &UiPrefs) -> Palette {
         default_accent
     };
 
+    // High-readability inner surfaces over the live GPU-blurred backdrop (Lull's "never glass on glass" rule).
     let (card_a, dock_a, title_a) = if is_light {
-        match surface {
-            crate::model::SurfaceStyle::Ambient => (208, 224, 156),
-            crate::model::SurfaceStyle::Quiet => (228, 238, 196),
-            crate::model::SurfaceStyle::Solid => (248, 252, 240),
+        match material {
+            crate::model::GlassMaterial::Clear => (182, 198, 126),
+            crate::model::GlassMaterial::Smoked => (208, 224, 152),
+            crate::model::GlassMaterial::Frosted => (214, 230, 158),
+            crate::model::GlassMaterial::Solid => (248, 252, 240),
         }
     } else {
-        match surface {
-            crate::model::SurfaceStyle::Ambient => (166, 194, 128),
-            crate::model::SurfaceStyle::Quiet => (196, 214, 168),
-            crate::model::SurfaceStyle::Solid => (232, 242, 224),
+        match material {
+            crate::model::GlassMaterial::Clear => (156, 178, 112),
+            crate::model::GlassMaterial::Smoked => (184, 204, 138),
+            crate::model::GlassMaterial::Frosted => (190, 212, 144),
+            crate::model::GlassMaterial::Solid => (232, 242, 224),
         }
     };
 

@@ -3,7 +3,6 @@ use std::os::windows::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
-use taut::Waker;
 use windows::core::{Owned, PCWSTR};
 use windows::Win32::Graphics::Gdi::{
     GetDC, GetDIBits, GetObjectW, ReleaseDC, BITMAP, BITMAPINFO, BITMAPINFOHEADER, DIB_RGB_COLORS,
@@ -50,7 +49,7 @@ fn load_loop(rx: Receiver<IconRequest>, tx: Sender<(IconRequest, IconData)>) {
                 return;
             }
         }
-        Waker.wake();
+        crate::glass_host::wake();
     }
 }
 

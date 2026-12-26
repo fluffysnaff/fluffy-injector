@@ -7,8 +7,8 @@
 //!   cargo run -p fluffy-ui --example preview -- --snapshot target/ui-snapshots
 
 use fluffy_ui::{
-    show, window_config, ActiveTab, ModeOptionSpec, ModeSpec, ModuleEntry, Notice, NoticeLevel,
-    ProcessEntry, StylePreset, SurfaceStyle, UiCommand, UiPrefs, UiState, UiView,
+    show, window_config, ActiveTab, GlassMaterial, ModeOptionSpec, ModeSpec, ModuleEntry, Notice,
+    NoticeLevel, ProcessEntry, StylePreset, UiCommand, UiPrefs, UiState, UiView,
     DEFAULT_SPLIT_RATIO, DEFAULT_WINDOW_SIZE, MIN_WINDOW_SIZE,
 };
 use std::collections::HashMap;
@@ -345,6 +345,7 @@ impl MockApp {
             process_icon: &process_icon,
             module_icon: self.dll_icon,
             app_icon: self.app_icon,
+            live_backdrop: false,
             now,
         };
         let commands = show(ui, &mut self.state, &view);
@@ -578,7 +579,7 @@ fn run_snapshots(out_dir: &Path) {
             app.state.appearance_open = true;
         }),
         ("dusk-100-solid.png", DEFAULT_WINDOW_SIZE, 1.0, |app| {
-            app.prefs.set_surface(SurfaceStyle::Solid);
+            app.prefs.set_material(GlassMaterial::Solid);
         }),
         ("daylight-100-home.png", DEFAULT_WINDOW_SIZE, 1.0, |app| {
             app.prefs.set_preset(StylePreset::Daylight);

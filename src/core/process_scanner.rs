@@ -8,7 +8,6 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::sync::Arc;
 use std::time::Duration;
-use taut::Waker;
 use windows::core::{Owned, PWSTR};
 use windows::Win32::Foundation::ERROR_NO_MORE_FILES;
 use windows::Win32::System::Diagnostics::ToolHelp::{
@@ -65,7 +64,7 @@ pub(crate) fn scan_loop(
             if tx.send(message).is_err() {
                 break;
             }
-            Waker.wake();
+            crate::glass_host::wake();
         }
         let wait = Duration::from_millis(interval_ms.load(Ordering::Relaxed).max(1));
         match control.recv_timeout(wait) {

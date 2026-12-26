@@ -1,7 +1,7 @@
 use crate::backdrop::BackdropCache;
 use crate::icons::{self, BRAND_EMBLEM_SVG};
 use crate::model::{
-    Density, ModuleEntry, Notice, NoticeLevel, ProcessEntry, StylePreset, SurfaceStyle, UiCommand,
+    Density, GlassMaterial, ModuleEntry, Notice, NoticeLevel, ProcessEntry, StylePreset, UiCommand,
     UiPrefs, UiView, ACCENT_SWATCHES, DEFAULT_WINDOW_SIZE, MIN_WINDOW_SIZE,
 };
 use crate::text;
@@ -105,12 +105,22 @@ pub fn window_config<'a>(title: &'a str, placement: Option<WindowPlacement>) -> 
 
 pub fn show(ui: &mut Ui, state: &mut UiState, view: &UiView<'_>) -> Vec<UiCommand> {
     let emblem = state.ensure_resources(ui);
-    ui.theme = theme(view.prefs);
+    let mut t = theme(view.prefs);
+    let material = view.prefs.effective_material();
+    let opacity = view.prefs.effective_opacity();
+    let blur = view.prefs.effective_blur();
+    if view.live_backdrop && material != GlassMaterial::Solid {
+        // Keep taut's root page transparent so Surface::update erases dirty rects to 0x00000000
+        // and composites our tinted glass cleanly over the WinRT HostBackdropBrush GPU blur layer.
+        t.bg = Color::NONE;
+    }
+    ui.theme = t;
     let p = palette(view.prefs);
     let m = Metrics::for_density(view.prefs.effective_density());
-    let surface = view.prefs.effective_surface();
     state.rebuild_rows(view.processes);
-    let backdrop_pic = state.backdrop.ensure(ui, p, surface);
+    let backdrop_pic = state
+        .backdrop
+        .ensure(ui, p, material, opacity, blur, view.live_backdrop);
 
     let mut commands = Vec::new();
 
@@ -151,16 +161,19 @@ pub fn show(ui: &mut Ui, state: &mut UiState, view: &UiView<'_>) -> Vec<UiComman
         ui.wake_after(expires.saturating_duration_since(view.now));
     }
 
-    // Root: GPU-accelerated opaque frameless studio shell (native Win11 rounded corners + shadow).
+    // Root: frameless studio shell (transparent over WinRT HostBackdropBrush when live_backdrop && material != Solid).
     let size = ui.size();
-    ui.el()
+    let mut root = ui
+        .el()
         .flow(Flow::Stack)
         .align(Align::Spread, Align::Spread)
-        .grow()
-        .fill(p.ground)
-        .open();
+        .grow();
+    if !view.live_backdrop || material == GlassMaterial::Solid {
+        root = root.fill(p.ground);
+    }
+    root.open();
 
-    // Layer 0: Smooth cached studio atmospheric surface picture.
+    // Layer 0: Cached tinted glass veil + subtle overhead sheen + frost grain (premultiplied alpha when live_backdrop).
     ui.el()
         .picture(backdrop_pic)
         .size(size.w.max(1.0), size.h.max(1.0))
@@ -1684,7 +1697,8 @@ fn process_row_full(
 }
 
 /// Anchored Appearance popover triggered from the titlebar Appearance button.
-/// Compact natural height (~312 px) so all controls fit cleanly even at MIN_WINDOW_SIZE (620x460).
+/// Compact vertical rhythm (~366 px) so all controls — including Density — fit completely
+/// inside even MIN_WINDOW_SIZE (620x460).
 fn appearance_sheet_overlay(
     ui: &mut Ui,
     state: &mut UiState,
@@ -1695,11 +1709,11 @@ fn appearance_sheet_overlay(
     let mut next = prefs.clone();
     let mut changed = false;
 
-    let avail_h = (ui.size().h - TITLEBAR_HEIGHT - 24.0).max(240.0);
+    let avail_h = (ui.size().h - TITLEBAR_HEIGHT - 20.0).max(240.0);
 
     ui.row()
         .grow()
-        .pad((14.0, 10.0, 14.0, 14.0))
+        .pad((14.0, 8.0, 14.0, 12.0))
         .align(Align::End, Align::Start)
         .open();
 
@@ -1710,18 +1724,22 @@ fn appearance_sheet_overlay(
         ui.rerun();
     }
 
-    let surface = prefs.effective_surface();
-    let sheet_blur = surface.blur_radius();
+    let material = prefs.effective_material();
+    let sheet_blur = if material == GlassMaterial::Solid {
+        0.0
+    } else {
+        prefs.effective_blur().clamp(10.0, 22.0)
+    };
     let sheet_shadow = Shadow::drop(26.0, p.shadow.with_alpha(if p.is_light { 0.20 } else { 0.52 }))
         .offset(0.0, 8.0)
         .spread(-2.0);
 
     let mut sheet = ui
         .column()
-        .w(Length::Px(336.0))
-        .max(336.0, avail_h)
-        .pad(16.0)
-        .gap(14.0)
+        .w(Length::Px(340.0))
+        .max(340.0, avail_h)
+        .pad(14.0)
+        .gap(10.0)
         .fill(p.sheet_bg)
         .border(p.sheet_border, 1.0)
         .radius(14.0)
@@ -1755,9 +1773,9 @@ fn appearance_sheet_overlay(
     ui.close();
 
     // 1. Theme (4 equal miniature cards, flush edge-to-edge)
-    ui.column().w(Length::Grow(1.0)).gap(7.0).open();
-    ui.text("Theme", text::medium(12.0), p.ink_dim);
-    ui.row().w(Length::Grow(1.0)).gap(8.0).open();
+    ui.column().w(Length::Grow(1.0)).gap(5.0).open();
+    ui.text("Theme", text::medium(11.5), p.ink_dim);
+    ui.row().w(Length::Grow(1.0)).gap(7.0).open();
     let active_preset = prefs.preset();
     for preset in StylePreset::ALL {
         let is_active = preset == active_preset;
@@ -1773,7 +1791,7 @@ fn appearance_sheet_overlay(
         ui.column()
             .key(key)
             .w(Length::Grow(1.0))
-            .gap(5.0)
+            .gap(4.0)
             .align(Align::Center, Align::Center)
             .sense()
             .focusable()
@@ -1783,7 +1801,7 @@ fn appearance_sheet_overlay(
             .flow(Flow::Stack)
             .align(Align::Spread, Align::Spread)
             .w(Length::Grow(1.0))
-            .h(Length::Px(40.0))
+            .h(Length::Px(34.0))
             .radius(8.0)
             .clip()
             .open();
@@ -1802,8 +1820,8 @@ fn appearance_sheet_overlay(
 
         ui.column()
             .grow()
-            .pad(6.0)
-            .gap(4.0)
+            .pad(5.0)
+            .gap(3.5)
             .align(Align::Start, Align::Start)
             .open();
         ui.row()
@@ -1811,27 +1829,26 @@ fn appearance_sheet_overlay(
             .align(Align::Start, Align::Center)
             .open();
         ui.el()
-            .size(18.0, 4.0)
+            .size(16.0, 3.5)
             .radius(2.0)
             .fill(sp.ink.with_alpha(0.85))
             .show();
         ui.spacer();
         ui.el()
-            .size(11.0, 5.0)
-            .radius(2.5)
+            .size(10.0, 4.5)
+            .radius(2.0)
             .fill(sp.accent)
             .show();
         ui.close();
         ui.el()
             .w(Length::Grow(1.0))
-            .h(Length::Px(11.0))
-            .radius(3.5)
+            .h(Length::Px(9.0))
+            .radius(3.0)
             .fill(sp.card_bg)
             .border(sp.card_border, 1.0)
             .show();
         ui.close();
 
-        // Crisp top-layer selection ring
         ui.el()
             .grow()
             .radius(8.0)
@@ -1842,13 +1859,13 @@ fn appearance_sheet_overlay(
             .show();
         ui.close(); // stack
 
-        ui.row().gap(4.0).align(Align::Center, Align::Center).open();
+        ui.row().gap(3.5).align(Align::Center, Align::Center).open();
         ui.text(
             preset.label(),
             if is_active {
-                text::strong(11.5)
+                text::strong(11.0)
             } else {
-                text::body(11.5)
+                text::body(11.0)
             },
             if is_active { p.ink } else { p.ink_dim },
         );
@@ -1869,20 +1886,19 @@ fn appearance_sheet_overlay(
     ui.close();
     ui.close();
 
-    // 2. Surface (3 honest studio finishes: Ambient, Quiet, Solid)
-    ui.column().w(Length::Grow(1.0)).gap(7.0).open();
-    ui.text("Surface", text::medium(12.0), p.ink_dim);
-    ui.row().w(Length::Grow(1.0)).gap(8.0).open();
-    let active_surface = prefs.effective_surface();
-    for style in SurfaceStyle::ALL {
-        let is_active = style == active_surface;
-        let key = ("studio_surface", style.id());
+    // 2. Glass Material (4 real Win11 HostBackdropBrush finishes: Clear, Smoked, Frosted, Solid)
+    ui.column().w(Length::Grow(1.0)).gap(5.0).open();
+    ui.text("Glass", text::medium(11.5), p.ink_dim);
+    ui.row().w(Length::Grow(1.0)).gap(7.0).open();
+    for mat in GlassMaterial::ALL {
+        let is_active = mat == material;
+        let key = ("studio_glass", mat.id());
         let resp = ui.press(ui.id(key));
 
         ui.column()
             .key(key)
             .w(Length::Grow(1.0))
-            .gap(5.0)
+            .gap(4.0)
             .align(Align::Center, Align::Center)
             .sense()
             .focusable()
@@ -1892,40 +1908,44 @@ fn appearance_sheet_overlay(
             .flow(Flow::Stack)
             .align(Align::Spread, Align::Spread)
             .w(Length::Grow(1.0))
-            .h(Length::Px(30.0))
+            .h(Length::Px(26.0))
             .radius(7.0)
             .clip()
             .open();
 
-        ui.el().grow().fill(p.ground).show();
-        match style {
-            SurfaceStyle::Ambient => {
-                ui.el()
-                    .grow()
-                    .gradient_along(
-                        130.0,
-                        &[
-                            (0.0, p.accent.with_alpha(if p.is_light { 0.30 } else { 0.34 })),
-                            (0.6, Color::rgb(0x38bdf8).with_alpha(if p.is_light { 0.22 } else { 0.22 })),
-                            (1.0, p.ground),
-                        ],
-                    )
-                    .show();
-            }
-            SurfaceStyle::Quiet => {
-                ui.el()
-                    .grow()
-                    .gradient_along(
-                        150.0,
-                        &[
-                            (0.0, p.accent.with_alpha(if p.is_light { 0.12 } else { 0.14 })),
-                            (1.0, p.ground),
-                        ],
-                    )
-                    .show();
-            }
-            SurfaceStyle::Solid => {}
+        ui.el()
+            .grow()
+            .gradient_along(
+                130.0,
+                &[
+                    (0.0, p.accent),
+                    (0.55, Color::rgb(0x38bdf8)),
+                    (1.0, p.ok),
+                ],
+            )
+            .show();
+
+        let veil_alpha = match mat {
+            GlassMaterial::Clear => if p.is_light { 0.42 } else { 0.38 },
+            GlassMaterial::Smoked => if p.is_light { 0.68 } else { 0.68 },
+            GlassMaterial::Frosted => if p.is_light { 0.78 } else { 0.72 },
+            GlassMaterial::Solid => 1.0,
+        };
+        ui.el().grow().fill(p.ground.with_alpha(veil_alpha)).show();
+
+        if mat == GlassMaterial::Frosted {
+            ui.el()
+                .grow()
+                .gradient_along(
+                    180.0,
+                    &[
+                        (0.0, Color::rgba(255, 255, 255, if p.is_light { 60 } else { 28 })),
+                        (1.0, Color::rgba(255, 255, 255, 0)),
+                    ],
+                )
+                .show();
         }
+
         ui.el()
             .grow()
             .radius(7.0)
@@ -1937,28 +1957,67 @@ fn appearance_sheet_overlay(
         ui.close(); // stack
 
         ui.text(
-            style.label(),
+            mat.label(),
             if is_active {
-                text::strong(11.5)
+                text::strong(11.0)
             } else {
-                text::body(11.5)
+                text::body(11.0)
             },
             if is_active { p.ink } else { p.ink_dim },
         );
         ui.close();
-        ui.tell(&resp, Role::RadioButton, Some(is_active), style.label());
+        ui.tell(&resp, Role::RadioButton, Some(is_active), mat.label());
 
         if resp.clicked && !is_active {
-            next.set_surface(style);
+            next.set_material(mat);
             changed = true;
         }
     }
     ui.close();
     ui.close();
 
-    // 3. Accent (7 circular swatches distributed flush edge-to-edge)
-    ui.column().w(Length::Grow(1.0)).gap(7.0).open();
-    ui.text("Accent", text::medium(12.0), p.ink_dim);
+    // 3. Live Opacity (Tint) & GPU Frost Blur sliders — optically aligned side-by-side
+    ui.row().w(Length::Grow(1.0)).gap(16.0).open();
+
+    ui.column().w(Length::Grow(1.0)).gap(4.0).open();
+    let mut opacity = prefs.effective_opacity();
+    let opacity_pct = (opacity * 100.0).round() as u32;
+    ui.row()
+        .w(Length::Grow(1.0))
+        .align(Align::Start, Align::Center)
+        .open();
+    ui.text("Opacity", text::medium(11.5), p.ink_dim);
+    ui.spacer();
+    ui.text(&format!("{opacity_pct}%"), text::mono(11.5), p.ink_dim);
+    ui.close();
+    if ui.slider(&mut opacity, 0.45..=1.0).changed {
+        next.set_opacity(opacity);
+        changed = true;
+    }
+    ui.close();
+
+    ui.column().w(Length::Grow(1.0)).gap(4.0).open();
+    let mut blur = prefs.effective_blur();
+    let blur_px = blur.round() as u32;
+    ui.row()
+        .w(Length::Grow(1.0))
+        .align(Align::Start, Align::Center)
+        .open();
+    ui.text("Frost", text::medium(11.5), p.ink_dim);
+    ui.spacer();
+    ui.text(&format!("{blur_px}px"), text::mono(11.5), p.ink_dim);
+    ui.close();
+    if ui.slider(&mut blur, 0.0..=36.0).changed {
+        next.set_blur(blur);
+        changed = true;
+    }
+    ui.close();
+
+    ui.close(); // sliders row
+
+    // 4. Accent (7 circular swatches distributed flush edge-to-edge)
+    ui.column().w(Length::Grow(1.0)).gap(5.0).open();
+    ui.text("Accent", text::medium(11.5), p.ink_dim);
     ui.row()
         .w(Length::Grow(1.0))
         .align(Align::Spread, Align::Center)
@@ -1972,19 +2031,19 @@ fn appearance_sheet_overlay(
 
         ui.row()
             .key(key)
-            .size(28.0, 28.0)
+            .size(26.0, 26.0)
             .align(Align::Center, Align::Center)
             .border(
                 if is_active { p.ink } else { Color::NONE },
                 if is_active { 1.75 } else { 0.0 },
             )
-            .radius(14.0)
+            .radius(13.0)
             .sense()
             .focusable()
             .open();
         ui.el()
-            .size(20.0, 20.0)
-            .radius(10.0)
+            .size(18.0, 18.0)
+            .radius(9.0)
             .fill(swatch)
             .border(Color::rgba(255, 255, 255, 45), 1.0)
             .show();
@@ -2000,13 +2059,13 @@ fn appearance_sheet_overlay(
     ui.close();
     ui.close();
 
-    // 4. Density (custom full-width segmented pill matching top navigation)
-    ui.column().w(Length::Grow(1.0)).gap(7.0).open();
-    ui.text("Density", text::medium(12.0), p.ink_dim);
+    // 5. Density (custom full-width segmented pill matching top navigation)
+    ui.column().w(Length::Grow(1.0)).gap(5.0).open();
+    ui.text("Density", text::medium(11.5), p.ink_dim);
     let current_density = prefs.effective_density();
     ui.row()
         .w(Length::Grow(1.0))
-        .h(Length::Px(32.0))
+        .h(Length::Px(30.0))
         .pad(3.0)
         .gap(2.0)
         .align(Align::Center, Align::Center)
@@ -2036,7 +2095,7 @@ fn appearance_sheet_overlay(
         ui.row()
             .key(key)
             .w(Length::Grow(1.0))
-            .h(Length::Px(26.0))
+            .h(Length::Px(24.0))
             .align(Align::Center, Align::Center)
             .fill(fill)
             .border(border, if selected { 1.0 } else { 0.0 })
@@ -2044,7 +2103,7 @@ fn appearance_sheet_overlay(
             .sense()
             .focusable()
             .open();
-        ui.text(label, text::medium(12.0), ink);
+        ui.text(label, text::medium(11.5), ink);
         ui.close();
         ui.tell(&resp, Role::RadioButton, Some(selected), label);
         if resp.clicked && !selected {
@@ -2463,6 +2522,7 @@ mod tests {
                 process_icon: &no_icon,
                 module_icon: None,
                 app_icon: None,
+                live_backdrop: false,
                 now: Instant::now(),
             };
             let cmds = show(ui, &mut h.state, &view);
@@ -2511,8 +2571,8 @@ mod tests {
         let mut window = trial();
         assert_eq!(window.app.prefs.preset(), StylePreset::Dusk);
         assert_eq!(
-            window.app.prefs.effective_surface(),
-            SurfaceStyle::Ambient
+            window.app.prefs.effective_material(),
+            GlassMaterial::Frosted
         );
         assert!(!window.app.state.appearance_open);
         // Appearance is a dedicated button, not a workspace tab.
@@ -2521,10 +2581,11 @@ mod tests {
         assert!(window.app.state.appearance_open);
         window.press(Role::RadioButton, "Daylight");
         assert_eq!(window.app.prefs.preset(), StylePreset::Daylight);
-        window.press(Role::RadioButton, "Quiet");
-        assert_eq!(window.app.prefs.effective_surface(), SurfaceStyle::Quiet);
+        window.press(Role::RadioButton, "Clear");
+        assert_eq!(window.app.prefs.effective_material(), GlassMaterial::Clear);
         window.press(Role::RadioButton, "Solid");
-        assert_eq!(window.app.prefs.effective_surface(), SurfaceStyle::Solid);
+        assert_eq!(window.app.prefs.effective_material(), GlassMaterial::Solid);
+        assert_eq!(window.app.prefs.effective_opacity(), 1.0);
         window.press(Role::RadioButton, "Compact");
         assert_eq!(window.app.prefs.effective_density(), Density::Compact);
         window.press(Role::Button, "Reset");

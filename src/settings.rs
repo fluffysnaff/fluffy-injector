@@ -4,7 +4,6 @@ use std::sync::mpsc::{self, Sender, SyncSender, TrySendError};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
-use taut::Waker;
 
 const SAVE_DELAY: Duration = Duration::from_millis(250);
 
@@ -84,7 +83,7 @@ impl SettingsWriter {
                     {
                         break;
                     }
-                    Waker.wake();
+                    crate::glass_host::wake();
                 }
             }
         });
