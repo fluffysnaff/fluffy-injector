@@ -1,16 +1,13 @@
 use anyhow::{Context, Result};
+use fluffy_ui::{UiPrefs, DEFAULT_SPLIT_RATIO};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fs::{self, File};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
-use std::time::Instant;
 use taut::storage;
 
-pub(crate) const DEFAULT_WINDOW_SIZE: [f32; 2] = [680.0, 450.0];
-pub(crate) const MIN_WINDOW_SIZE: [f32; 2] = [420.0, 300.0];
 pub(crate) const APP_NAME: &str = "Fluffy Injector";
-pub(crate) const DEFAULT_SPLIT_RATIO: f32 = 0.42;
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 pub(crate) enum InjectionMethod {
@@ -41,6 +38,17 @@ impl InjectionMethod {
         Self::ManualMap,
     ];
 
+    pub(crate) fn id(self) -> &'static str {
+        match self {
+            Self::Standard => "standard",
+            Self::NtCreateThreadEx => "nt_create_thread_ex",
+            Self::ThreadHijack => "thread_hijack",
+            Self::QueueUserApc => "queue_user_apc",
+            Self::LdrLoadDll => "ldr_load_dll",
+            Self::ManualMap => "manual_map",
+        }
+    }
+
     pub(crate) fn label(self) -> &'static str {
         match self {
             Self::Standard => "Standard (LoadLibrary)",
@@ -49,6 +57,28 @@ impl InjectionMethod {
             Self::QueueUserApc => "Queue user APC",
             Self::LdrLoadDll => "LdrLoadDll",
             Self::ManualMap => "Manual map",
+        }
+    }
+
+    pub(crate) fn short_label(self) -> &'static str {
+        match self {
+            Self::Standard => "Standard",
+            Self::NtCreateThreadEx => "Stealth",
+            Self::ThreadHijack => "Hijack",
+            Self::QueueUserApc => "APC",
+            Self::LdrLoadDll => "LdrLoad",
+            Self::ManualMap => "Manual Map",
+        }
+    }
+
+    pub(crate) fn description(self) -> &'static str {
+        match self {
+            Self::Standard => "CreateRemoteThread calling LoadLibraryW. Simple and compatible.",
+            Self::NtCreateThreadEx => "NtCreateThreadEx calling LoadLibraryW, skipping the CreateRemoteThread shim.",
+            Self::ThreadHijack => "Redirects an existing target thread to call LoadLibraryW without creating a new thread.",
+            Self::QueueUserApc => "Queues a user-mode APC to target threads; runs on the next alertable wait.",
+            Self::LdrLoadDll => "Calls ntdll!LdrLoadDll directly below the kernel32 LoadLibrary layer.",
+            Self::ManualMap => "Maps and relocates the image without the Windows loader; never locks the DLL file on disk.",
         }
     }
 
@@ -81,6 +111,8 @@ pub(crate) struct Config {
     #[serde(default)]
     pub blocked: Vec<String>,
     pub window: Option<StoredPlacement>,
+    #[serde(default)]
+    pub ui: UiPrefs,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
@@ -108,6 +140,7 @@ impl Default for Config {
             favorites: Vec::new(),
             blocked: Vec::new(),
             window: None,
+            ui: UiPrefs::default(),
         }
     }
 }
@@ -151,6 +184,17 @@ impl Config {
             }
             Err(error) => return Err(error).context("Could not read settings"),
         };
+        config.split_ratio = if config.split_ratio.is_finite() {
+            config.split_ratio.clamp(0.0, 1.0)
+        } else {
+            DEFAULT_SPLIT_RATIO
+        };
+        config.ui.set_preset(config.ui.preset());
+        config.ui.set_density(config.ui.effective_density());
+        let material = config.ui.effective_material();
+        config.ui.glass_material = Some(material.id().into());
+        config.ui.set_opacity(config.ui.effective_opacity());
+        config.ui.set_blur(config.ui.effective_blur());
         sort_names(&mut config.blocked);
         sort_names(&mut config.favorites);
         let warning = if imported {
@@ -250,20 +294,6 @@ pub(crate) struct ProcessInfo {
     pub exe: PathBuf,
 }
 
-pub(crate) enum ToastLevel {
-    Info,
-    Success,
-    Warning,
-    Error,
-}
-
-pub(crate) struct Notice {
-    pub id: u64,
-    pub level: ToastLevel,
-    pub message: String,
-    pub expires: Instant,
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -312,6 +342,59 @@ mod tests {
         assert_eq!(fs::read_to_string(&legacy).unwrap(), LEGACY);
         let saved: Config = ron::de::from_bytes(&fs::read(settings).unwrap()).unwrap();
         assert_eq!(saved.last_selected_app, imported.last_selected_app);
+    }
+
+    #[test]
+    fn loads_pre_split_config_with_recommended_ui_preferences() {
+        let dir = ConfigFiles::new();
+        let settings = dir.0.join("config.ron");
+        fs::write(
+            &settings,
+            r#"(dlls:[],last_selected_app:Some("Game.exe"),split_ratio:0.42,window:None)"#,
+        )
+        .unwrap();
+
+        let (config, warning) = Config::load_from(&settings, None).unwrap();
+        assert!(warning.is_none());
+        assert_eq!(config.last_selected_app.as_deref(), Some("Game.exe"));
+        assert_eq!(config.split_ratio, 0.42);
+        assert_eq!(config.ui, UiPrefs::recommended());
+    }
+
+    #[test]
+    fn normalizes_invalid_ui_preferences_and_preserves_known_values() {
+        let dir = ConfigFiles::new();
+        let settings = dir.0.join("config.ron");
+        for blur in ["NaN", "inf", "-inf"] {
+            fs::write(
+                &settings,
+                format!(
+                    r#"(dlls:[],last_selected_app:None,split_ratio:NaN,window:None,
+                        ui:(theme_mode:Light,style_preset:"future",glass_intensity:Some({blur}),
+                            density:Some("future")))"#,
+                ),
+            )
+            .unwrap();
+
+            let (config, warning) = Config::load_from(&settings, None).unwrap();
+            assert!(warning.is_none());
+            assert_eq!(config.split_ratio, DEFAULT_SPLIT_RATIO);
+            assert_eq!(config.ui, UiPrefs::recommended());
+        }
+
+        fs::write(
+            &settings,
+            r#"(dlls:[],last_selected_app:None,window:None,
+                ui:(theme_mode:Light,glass_intensity:Some(99.0),glass_material:Some("clear"),
+                    glass_opacity:Some(0.1),density:Some("compact")))"#,
+        )
+        .unwrap();
+        let (config, _) = Config::load_from(&settings, None).unwrap();
+        assert_eq!(config.ui.style_preset, "daylight");
+        assert_eq!(config.ui.density.as_deref(), Some("compact"));
+        assert_eq!(config.ui.glass_intensity, Some(24.0));
+        assert_eq!(config.ui.glass_material.as_deref(), Some("clear"));
+        assert_eq!(config.ui.glass_opacity, Some(0.42));
     }
 
     #[test]

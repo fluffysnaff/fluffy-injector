@@ -2,6 +2,20 @@
 
 Changes that affect people who use or build Fluffy Injector. Dates are release tag dates.
 
+## 0.7.0 - 2026-12-26
+
+### Added
+
+- Separated the desktop UI into a standalone pure-Rust `fluffy-ui` workspace crate on `taut 1.0`.
+- Added a frameless translucent frosted-glass window with four themes (**Dusk**, **Tide**, **Obsidian**, **Daylight**), four glass materials (**Clear**, **Smoked**, **Frosted**, **Solid**), live **Opacity** and **Frost** sliders, seven accent swatches, and comfortable/compact density in the floating **Appearance** studio.
+- Bundled variable **Figtree** and **JetBrains Mono** WOFF2 fonts with quarter-pixel subpixel positioning and gamma 2.2 contrast compensation.
+- Added real 32×32 process and app icons across the Hero Target tile, Title Bar target chip, pinned quick-switch pills, and Processes browser, with `SHGetFileInfoW` and mask-alpha fallbacks for Windows 11 apps such as Notepad.
+
+### Changed
+
+- Replaced the legacy split layout with a focused single-screen workspace featuring a target hero header, pinned process quick-switch strip, full-width staged DLL card, in-flow notice rail, and one-click method pills.
+- Hardened frameless window close handling so pending or failed settings saves never discard errors silently, and normalized legacy `config.ron` UI preferences safely.
+
 ## 0.6.0 - 2026-12-26
 
 ### Added

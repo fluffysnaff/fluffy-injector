@@ -59,6 +59,15 @@ mod tests {
 
 impl SettingsWriter {
     pub(crate) fn new(background: Sender<BackgroundMessage>) -> Self {
+        Self::with_save(background, |config| {
+            config.save().map_err(|error| format!("{error:#}"))
+        })
+    }
+
+    pub(crate) fn with_save(
+        background: Sender<BackgroundMessage>,
+        save: impl Fn(&Config) -> Result<(), String> + Send + 'static,
+    ) -> Self {
         let pending = Arc::new(Mutex::new(None::<(u64, Config)>));
         let inbox = Arc::clone(&pending);
         let (notify, updates) = mpsc::sync_channel(1);
@@ -68,7 +77,7 @@ impl SettingsWriter {
                 while updates.recv_timeout(SAVE_DELAY).is_ok() {}
                 let latest = inbox.lock().unwrap().take();
                 if let Some((revision, config)) = latest {
-                    let result = config.save().map_err(|error| format!("{error:#}"));
+                    let result = save(&config);
                     if background
                         .send(BackgroundMessage::SettingsSaved(revision, result))
                         .is_err()

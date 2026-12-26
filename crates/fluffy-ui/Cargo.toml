@@ -1,0 +1,9 @@
+[package]
+name = "fluffy-ui"
+version = "0.1.0"
+edition = "2021"
+description = "Pure taut 1.0 desktop UI crate for process and module loader workflows"
+
+[dependencies]
+serde = { version = "1.0", features = ["derive"] }
+taut = { version = "1.0", features = ["gpu", "gpu-draw", "woff2", "cff"] }

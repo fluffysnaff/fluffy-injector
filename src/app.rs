@@ -2,8 +2,12 @@ use crate::core::{
     icon_loader::{self, IconData, IconRequest},
     injector, process_scanner,
 };
-use crate::models::{Config, Dll, InjectionMethod, Notice, ProcessInfo, StoredPlacement, ToastLevel};
+use crate::models::{Config, Dll, InjectionMethod, ProcessInfo, StoredPlacement, APP_NAME};
 use crate::settings::SettingsWriter;
+use fluffy_ui::{
+    ModeOptionSpec, ModeSpec, ModuleEntry, Notice, NoticeLevel, ProcessEntry, UiCommand, UiState,
+    UiView,
+};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -11,7 +15,10 @@ use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
-use taut::{FileDialog, Picture, Theme, Ui, Waker};
+use taut::{FileDialog, Picture, Ui, Waker};
+use windows::core::{w, PCWSTR};
+use windows::Win32::UI::Shell::ShellExecuteW;
+use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 
 const BACKGROUND_BATCH: usize = 16;
 const MAX_ICON_REQUESTS: usize = 24;
@@ -33,6 +40,12 @@ enum IconState {
     Ready(Option<Picture>),
 }
 
+enum CloseAfterSave {
+    Waiting,
+    SavedAt(Instant),
+    Failed,
+}
+
 impl IconState {
     fn picture(&self) -> Option<Picture> {
         match self {
@@ -50,21 +63,19 @@ struct InjectionResult {
 
 pub(crate) struct InjectorApp {
     pub processes: Vec<ProcessInfo>,
-    pub process_rows: Vec<(usize, bool)>,
     pub selected_process: Option<u32>,
     pub config: Config,
     pub is_loading_processes: bool,
     pub scan_failed: bool,
     icon_cache: HashMap<PathBuf, IconState>,
+    app_icon: Option<IconState>,
     dll_icon: Option<IconState>,
-    pub process_search: String,
-    pub dll_menu: Option<usize>,
     pub settings_writable: bool,
-    theme: Theme,
+    ui_state: UiState,
     notices: Vec<Notice>,
     next_notice: u64,
     settings: Option<SettingsWriter>,
-    close_after_save: Option<Instant>,
+    close_after_save: Option<CloseAfterSave>,
     files: FileDialog,
     background_rx: Receiver<BackgroundMessage>,
     background_tx: Sender<BackgroundMessage>,
@@ -73,6 +84,9 @@ pub(crate) struct InjectorApp {
     scan_interval: Arc<AtomicU64>,
     was_focused: bool,
     injection: Option<Receiver<InjectionResult>>,
+    injection_started: Option<Instant>,
+    last_run_summary: Option<String>,
+    close_requested_by_ui: bool,
 }
 
 impl InjectorApp {
@@ -83,17 +97,15 @@ impl InjectorApp {
 
         Self {
             processes: Vec::new(),
-            process_rows: Vec::new(),
             selected_process: None,
             config,
             is_loading_processes: true,
             scan_failed: false,
             icon_cache: HashMap::new(),
+            app_icon: None,
             dll_icon: None,
-            process_search: String::new(),
-            dll_menu: None,
             settings_writable: true,
-            theme: crate::ui::theme(),
+            ui_state: UiState::new(),
             notices: Vec::new(),
             next_notice: 0,
             settings: None,
@@ -106,12 +118,13 @@ impl InjectorApp {
             scan_interval: Arc::new(AtomicU64::new(SCAN_FOCUSED_MS)),
             was_focused: true,
             injection: None,
+            injection_started: None,
+            last_run_summary: None,
+            close_requested_by_ui: false,
         }
     }
 
     pub(crate) fn describe(&mut self, ui: &mut Ui) {
-        ui.theme = self.theme;
-        let held_close = self.hold_close_for_save(ui);
         if self.scan_control.is_none() {
             let (control_tx, control_rx) = mpsc::channel();
             self.scan_control = Some(control_tx);
@@ -144,7 +157,79 @@ impl InjectorApp {
             ui.wake_after(WORKER_CHECK);
         }
 
-        let mut changed = crate::ui::show(ui, self);
+        let now = Instant::now();
+        self.notices.retain(|notice| notice.expires > now);
+
+        let visible_processes: Vec<ProcessEntry> = self
+            .processes
+            .iter()
+            .filter(|process| !self.config.is_blocked(&process.name))
+            .map(|process| ProcessEntry {
+                pid: process.pid,
+                name: process.name.clone(),
+                exe_path: process.exe.to_string_lossy().into_owned(),
+                is_favorite: self.config.is_favorite(&process.name),
+            })
+            .collect();
+        let modules: Vec<ModuleEntry> = self
+            .config
+            .dlls
+            .iter()
+            .map(|dll| ModuleEntry {
+                path: dll.path.clone(),
+                selected: dll.selected,
+                exists: Path::new(&dll.path).is_file(),
+            })
+            .collect();
+        let modes = self.build_mode_specs();
+        let icon_cache = &self.icon_cache;
+        let process_icon = |path: &str| {
+            icon_cache
+                .get(Path::new(path))
+                .and_then(IconState::picture)
+        };
+        let can_run = self.can_inject();
+        let multiple_matches = self.multiple_matches();
+
+        let view = UiView {
+            app_title: APP_NAME,
+            processes: &visible_processes,
+            blocked_processes: &self.config.blocked,
+            selected_pid: self.selected_process,
+            remembered_process: self.config.last_selected_app.as_deref(),
+            multiple_matches,
+            is_loading_processes: self.is_loading_processes,
+            scan_failed: self.scan_failed,
+            modules: &modules,
+            modes: &modes,
+            selected_mode: self.config.method.index(),
+            is_busy: self.is_injecting(),
+            can_run,
+            primary_action_label: "Inject",
+            primary_busy_label: "Injecting…",
+            last_run_summary: self.last_run_summary.as_deref(),
+            notices: &self.notices,
+            split_ratio: self.config.split_ratio,
+            prefs: &self.config.ui,
+            process_icon: &process_icon,
+            module_icon: self.dll_icon(),
+            app_icon: self.app_icon(),
+            live_backdrop: true,
+            now,
+        };
+
+        let commands = fluffy_ui::show(ui, &mut self.ui_state, &view);
+        let mut changed = false;
+        let mut needs_rerun = false;
+        for command in commands {
+            let (cmd_changed, cmd_rerun) = self.apply_ui_command(command);
+            changed |= cmd_changed;
+            needs_rerun |= cmd_rerun;
+        }
+        if needs_rerun {
+            ui.rerun();
+        }
+
         if !self.files.shown && ui.popup_anchor().is_none() && ui.keys("Ctrl+O") {
             self.pick_dll();
         }
@@ -166,6 +251,10 @@ impl InjectorApp {
                 changed = true;
             }
         }
+        self.finish_frame(ui, changed);
+    }
+
+    fn finish_frame(&mut self, ui: &mut Ui, changed: bool) {
         if changed && self.settings_writable {
             if !self
                 .settings
@@ -178,10 +267,178 @@ impl InjectorApp {
         if self.settings.as_ref().is_some_and(SettingsWriter::saving) {
             ui.wake_after(WORKER_CHECK);
         }
-        self.handle_close(ui, held_close);
-        let now = Instant::now();
-        self.notices.retain(|notice| notice.expires > now);
-        crate::ui::show_notices(ui, &self.notices, now);
+        self.handle_close(ui);
+    }
+
+    fn build_mode_specs(&self) -> Vec<ModeSpec> {
+        InjectionMethod::ALL
+            .into_iter()
+            .map(|method| {
+                let options = if method == InjectionMethod::ManualMap {
+                    vec![ModeOptionSpec {
+                        id: "erase_pe_header",
+                        label: "Erase PE headers",
+                        description:
+                            "Wipes the mapped DLL's PE headers after load, so a scanner cannot read them.",
+                        checked: self.config.erase_pe_header,
+                        enabled: true,
+                    }]
+                } else {
+                    vec![
+                        ModeOptionSpec {
+                            id: "copy_on_inject",
+                            label: "Copy on inject",
+                            description: "Keeps the original DLL free for rebuilding.",
+                            checked: self.config.copy_dll_on_inject,
+                            enabled: true,
+                        },
+                        ModeOptionSpec {
+                            id: "randomize_name",
+                            label: "Random name",
+                            description: "Gives the copied DLL a random name.",
+                            checked: self.config.randomize_dll_name,
+                            enabled: self.config.copy_dll_on_inject,
+                        },
+                    ]
+                };
+                ModeSpec {
+                    id: method.id(),
+                    label: method.label(),
+                    short_label: method.short_label(),
+                    description: method.description(),
+                    options,
+                }
+            })
+            .collect()
+    }
+
+    fn apply_ui_command(&mut self, command: UiCommand) -> (bool, bool) {
+        match command {
+            UiCommand::RequestClose => {
+                self.close_requested_by_ui = true;
+                (false, false)
+            }
+            UiCommand::SelectProcess { pid, name } => {
+                if self.selected_process == Some(pid) {
+                    return (false, false);
+                }
+                self.selected_process = Some(pid);
+                self.config.last_selected_app = Some(name);
+                (true, true)
+            }
+            UiCommand::ToggleFavorite(name) => {
+                self.config.toggle_favorite(&name);
+                (true, true)
+            }
+            UiCommand::BlockProcess(name) => {
+                self.config.block_process(&name);
+                self.resolve_selection();
+                (true, true)
+            }
+            UiCommand::UnblockProcess(index) => {
+                self.config.unblock_at(index);
+                self.resolve_selection();
+                (true, true)
+            }
+            UiCommand::PickModule => {
+                self.pick_dll();
+                (false, false)
+            }
+            UiCommand::DropModules(paths) => {
+                let mut added = false;
+                for path in paths {
+                    added |= self.add_dll(path);
+                }
+                (added, added)
+            }
+            UiCommand::ToggleModule { index, selected } => {
+                if let Some(dll) = self.config.dlls.get_mut(index) {
+                    dll.selected = selected;
+                    return (true, true);
+                }
+                (false, false)
+            }
+            UiCommand::SetAllModulesSelected(selected) => {
+                let mut changed = false;
+                for dll in &mut self.config.dlls {
+                    if dll.selected != selected {
+                        dll.selected = selected;
+                        changed = true;
+                    }
+                }
+                (changed, changed)
+            }
+            UiCommand::RemoveModule(index) => {
+                if index < self.config.dlls.len() {
+                    self.config.dlls.remove(index);
+                    self.add_toast(NoticeLevel::Info, "Removed 1 DLL.");
+                    return (true, true);
+                }
+                (false, false)
+            }
+            UiCommand::RemoveSelectedModules => {
+                let before = self.config.dlls.len();
+                self.config.dlls.retain(|dll| !dll.selected);
+                let removed = before - self.config.dlls.len();
+                if removed > 0 {
+                    self.add_toast(NoticeLevel::Info, format!("Removed {removed} DLL(s)."));
+                    return (true, true);
+                }
+                (false, false)
+            }
+            UiCommand::OpenModuleLocation(index) => {
+                if let Some(dll) = self.config.dlls.get(index) {
+                    if let Err(error) = open_location(&dll.path) {
+                        self.add_toast(NoticeLevel::Error, error);
+                        return (false, true);
+                    }
+                }
+                (false, false)
+            }
+            UiCommand::SelectMode(index) => {
+                let next = InjectionMethod::from_index(index);
+                if self.config.method != next {
+                    self.config.method = next;
+                    return (true, true);
+                }
+                (false, false)
+            }
+            UiCommand::ToggleModeOption {
+                mode_id: _,
+                option_id,
+                checked,
+            } => {
+                match option_id {
+                    "copy_on_inject" => self.config.copy_dll_on_inject = checked,
+                    "randomize_name" => self.config.randomize_dll_name = checked,
+                    "erase_pe_header" => self.config.erase_pe_header = checked,
+                    _ => return (false, false),
+                }
+                (true, true)
+            }
+            UiCommand::RunModules(paths) => {
+                self.start_injection(paths);
+                (false, true)
+            }
+            UiCommand::SetSplitRatio(ratio) => {
+                if ratio.is_finite() {
+                    self.config.split_ratio = ratio;
+                    return (true, false);
+                }
+                (false, false)
+            }
+            UiCommand::UpdatePrefs(prefs) => {
+                if self.config.ui != prefs {
+                    self.config.ui = prefs;
+                    return (true, true);
+                }
+                (false, false)
+            }
+            UiCommand::DismissNotice(id) => {
+                self.notices.retain(|n| n.id != id);
+                (false, true)
+            }
+        }
     }
 
     /// Match the scan cadence to whether the user can see the window, and scan
@@ -210,7 +467,7 @@ impl InjectorApp {
             BackgroundMessage::ScanError(error) => {
                 self.is_loading_processes = false;
                 self.scan_failed = true;
-                self.add_toast(ToastLevel::Error, error);
+                self.add_toast(NoticeLevel::Error, error);
             }
             BackgroundMessage::SettingsSaved(revision, result) => {
                 if self
@@ -230,28 +487,42 @@ impl InjectorApp {
 
     fn save_finished(&mut self, error: Option<String>) {
         if let Some(error) = error {
+            self.close_after_save = Some(CloseAfterSave::Failed);
+            self.add_toast(NoticeLevel::Error, error);
+        } else if matches!(self.close_after_save, Some(CloseAfterSave::Waiting)) {
+            self.add_toast(NoticeLevel::Success, "Settings saved.");
+            self.close_after_save = Some(CloseAfterSave::SavedAt(
+                Instant::now() + Duration::from_secs(1),
+            ));
+        }
+    }
+
+    fn handle_close(&mut self, ui: &mut Ui) {
+        let ui_close = std::mem::take(&mut self.close_requested_by_ui);
+        let native_close = ui.close_requested();
+        if matches!(self.close_after_save, Some(CloseAfterSave::Failed)) {
             self.close_after_save = None;
-            self.add_toast(ToastLevel::Error, error);
-        } else if self.close_after_save.is_some() {
-            self.add_toast(ToastLevel::Success, "Settings saved.");
-            self.close_after_save = Some(Instant::now() + Duration::from_secs(1));
+            if native_close {
+                ui.cancel_close("Settings save failed");
+            }
+            // A submission can fail after this frame has drawn its notices.
+            ui.wake_after(Duration::ZERO);
+            return;
         }
-    }
-
-    fn hold_close_for_save(&mut self, ui: &mut Ui) -> bool {
-        if ui.close_requested() && self.settings.as_ref().is_some_and(SettingsWriter::saving) {
-            ui.cancel_close("Saving settings");
-            self.close_after_save = Some(Instant::now());
-            return true;
+        if ui_close || native_close {
+            if self.settings.as_ref().is_some_and(SettingsWriter::saving) {
+                if native_close {
+                    ui.cancel_close("Saving settings");
+                }
+                self.close_after_save = Some(CloseAfterSave::Waiting);
+            } else if ui_close {
+                ui.quit();
+            }
+            return;
         }
-        false
-    }
-
-    fn handle_close(&mut self, ui: &mut Ui, held_close: bool) {
-        if !held_close && ui.close_requested() {
-            self.hold_close_for_save(ui);
-        } else if let Some(until) = self.close_after_save {
+        if let Some(CloseAfterSave::SavedAt(until)) = self.close_after_save {
             if self.settings.as_ref().is_some_and(SettingsWriter::unsaved) {
+                self.close_after_save = Some(CloseAfterSave::Waiting);
                 return;
             }
             let left = until.saturating_duration_since(Instant::now());
@@ -274,7 +545,6 @@ impl InjectorApp {
             keep
         });
         self.processes = processes;
-        self.rebuild_process_rows();
         self.resolve_selection();
         self.is_loading_processes = false;
         self.scan_failed = false;
@@ -292,7 +562,10 @@ impl InjectorApp {
                     self.icon_worker = None;
                     self.icon_cache
                         .retain(|_, state| matches!(state, IconState::Ready(_)));
-                    self.add_toast(ToastLevel::Warning, "The icon worker stopped unexpectedly.");
+                    self.add_toast(
+                        NoticeLevel::Warning,
+                        "The icon worker stopped unexpectedly.",
+                    );
                     return;
                 }
             }
@@ -303,6 +576,7 @@ impl InjectorApp {
     fn apply_icon(&mut self, ui: &mut Ui, request: IconRequest, data: IconData) {
         let ready = || IconState::Ready(data.map(|(width, pixels)| ui.add_picture(width, pixels)));
         match request {
+            IconRequest::App => self.app_icon = Some(ready()),
             IconRequest::Dll => self.dll_icon = Some(ready()),
             IconRequest::Process(path) => {
                 if self.processes.iter().any(|process| process.exe == path) {
@@ -321,9 +595,17 @@ impl InjectorApp {
         let mut pending = self
             .icon_cache
             .values()
+            .chain(self.app_icon.iter())
             .chain(self.dll_icon.iter())
             .filter(|state| matches!(state, IconState::Pending))
             .count();
+        if self.app_icon.is_none() && pending < MAX_ICON_REQUESTS {
+            if worker.requests.send(IconRequest::App).is_err() {
+                return true;
+            }
+            self.app_icon = Some(IconState::Pending);
+            pending += 1;
+        }
         if self.dll_icon.is_none() && !self.config.dlls.is_empty() && pending < MAX_ICON_REQUESTS {
             if worker.requests.send(IconRequest::Dll).is_err() {
                 return true;
@@ -331,10 +613,24 @@ impl InjectorApp {
             self.dll_icon = Some(IconState::Pending);
             pending += 1;
         }
-        for process in &self.processes {
+        // Prioritize the selected target and pinned favorites first so their icons appear instantly.
+        let selected_pid = self.selected_process;
+        let mut priority_indices: Vec<usize> = (0..self.processes.len()).collect();
+        priority_indices.sort_by_key(|&i| {
+            let p = &self.processes[i];
+            if selected_pid == Some(p.pid) {
+                0u8
+            } else if self.config.is_favorite(&p.name) {
+                1u8
+            } else {
+                2u8
+            }
+        });
+        for idx in priority_indices {
             if pending == MAX_ICON_REQUESTS {
                 break;
             }
+            let process = &self.processes[idx];
             if process.exe.as_os_str().is_empty() || self.icon_cache.contains_key(&process.exe) {
                 continue;
             }
@@ -352,34 +648,12 @@ impl InjectorApp {
         pending != 0
     }
 
-    pub(crate) fn process_icon(&self, path: &Path) -> Option<Picture> {
-        self.icon_cache.get(path).and_then(IconState::picture)
+    fn app_icon(&self) -> Option<Picture> {
+        self.app_icon.as_ref().and_then(IconState::picture)
     }
 
-    pub(crate) fn dll_icon(&self) -> Option<Picture> {
+    fn dll_icon(&self) -> Option<Picture> {
         self.dll_icon.as_ref().and_then(IconState::picture)
-    }
-
-    pub(crate) fn rebuild_process_rows(&mut self) {
-        let query = self.process_search.as_bytes();
-        self.process_rows.clear();
-        self.process_rows
-            .extend(
-                self.processes
-                    .iter()
-                    .enumerate()
-                    .filter_map(|(index, process)| {
-                        let matches = query.is_empty()
-                            || process
-                                .name
-                                .as_bytes()
-                                .windows(query.len())
-                                .any(|part| part.eq_ignore_ascii_case(query));
-                        (matches && !self.config.is_blocked(&process.name))
-                            .then(|| (index, self.config.is_favorite(&process.name)))
-                    }),
-            );
-        self.process_rows.sort_by_key(|&(_, favorite)| !favorite);
     }
 
     pub(crate) fn resolve_selection(&mut self) {
@@ -415,19 +689,7 @@ impl InjectorApp {
         )
     }
 
-    pub(crate) fn selected_row(&self) -> Option<usize> {
-        let pid = self.selected_process?;
-        self.process_rows
-            .iter()
-            .position(|&(index, _)| self.processes[index].pid == pid)
-    }
-
-    pub(crate) fn selected_process_info(&self) -> Option<&ProcessInfo> {
-        self.selected_process
-            .and_then(|pid| self.processes.iter().find(|p| p.pid == pid))
-    }
-
-    pub(crate) fn add_toast(&mut self, level: ToastLevel, message: impl Into<String>) {
+    pub(crate) fn add_toast(&mut self, level: NoticeLevel, message: impl Into<String>) {
         self.notices.push(Notice {
             id: self.next_notice,
             level,
@@ -453,7 +715,7 @@ impl InjectorApp {
                 selected: false,
             }),
             Err(error) => {
-                self.add_toast(ToastLevel::Warning, format!("{}: {error}", path.display()));
+                self.add_toast(NoticeLevel::Warning, format!("{}: {error}", path.display()));
                 return false;
             }
         }
@@ -487,13 +749,6 @@ impl InjectorApp {
             .ok_or("File path is not valid Unicode.")
     }
 
-    pub(crate) fn selected_dlls(&self) -> impl Iterator<Item = &str> {
-        self.config
-            .dlls
-            .iter()
-            .filter_map(|dll| dll.selected.then_some(dll.path.as_str()))
-    }
-
     pub(crate) fn start_injection(&mut self, dlls: Vec<String>) {
         let Some(pid) = self.selected_process.filter(|_| self.can_inject()) else {
             return;
@@ -507,6 +762,7 @@ impl InjectorApp {
         let erase = self.config.erase_pe_header;
         let (tx, rx) = mpsc::channel();
         self.injection = Some(rx);
+        self.injection_started = Some(Instant::now());
         thread::spawn(move || {
             let _ = tx.send(inject_dlls(pid, &dlls, method, copy, randomize, erase));
             Waker.wake();
@@ -530,7 +786,7 @@ impl InjectorApp {
             Ok(result) => self.finish_injection(result),
             Err(TryRecvError::Disconnected) => {
                 self.add_toast(
-                    ToastLevel::Error,
+                    NoticeLevel::Error,
                     "The injection worker stopped unexpectedly.",
                 );
             }
@@ -543,20 +799,29 @@ impl InjectorApp {
     }
 
     fn finish_injection(&mut self, result: InjectionResult) {
+        let elapsed_ms = self
+            .injection_started
+            .take()
+            .map(|started| started.elapsed().as_millis());
         let InjectionResult {
             total,
             failures,
             cleanup_warnings,
         } = result;
         if !cleanup_warnings.is_empty() {
-            self.add_toast(ToastLevel::Warning, cleanup_warnings.join("; "));
+            self.add_toast(NoticeLevel::Warning, cleanup_warnings.join("; "));
         }
         if failures.is_empty() {
-            self.add_toast(ToastLevel::Success, format!("Injected {total} DLL(s)."));
+            self.last_run_summary = Some(match elapsed_ms {
+                Some(ms) => format!("Injected {total} · {ms} ms"),
+                None => format!("Injected {total} DLL(s)"),
+            });
+            self.add_toast(NoticeLevel::Success, format!("Injected {total} DLL(s)."));
             return;
         }
+        self.last_run_summary = None;
         self.add_toast(
-            ToastLevel::Error,
+            NoticeLevel::Error,
             format!(
                 "Injected {}/{}. Failed: {}",
                 total - failures.len(),
@@ -565,6 +830,30 @@ impl InjectorApp {
             ),
         );
     }
+}
+
+fn open_location(path: &str) -> Result<(), String> {
+    if !Path::new(path).exists() {
+        return Err("DLL file not found.".into());
+    }
+    let params: Vec<u16> = format!("/select,\"{path}\"")
+        .encode_utf16()
+        .chain(Some(0))
+        .collect();
+    let rc = unsafe {
+        ShellExecuteW(
+            None,
+            w!("open"),
+            w!("explorer.exe"),
+            PCWSTR(params.as_ptr()),
+            None,
+            SW_SHOWNORMAL,
+        )
+    };
+    if (rc.0 as isize) > 32 {
+        return Ok(());
+    }
+    Err(format!("Failed to open location: error {}", rc.0 as isize))
 }
 
 fn inject_dlls(
@@ -601,12 +890,112 @@ mod tests {
     use taut::testing::Trial;
 
     #[test]
+    fn close_command_quits_without_a_pending_save() {
+        let mut trial = Trial::new(InjectorApp::new(Config::default()), |_, _| {});
+        trial.app.apply_ui_command(UiCommand::RequestClose);
+        trial.app.finish_frame(&mut trial.ui, false);
+        assert!(trial.ui.quitting());
+    }
+
+    #[test]
+    fn close_command_waits_for_a_change_submitted_in_the_same_frame() {
+        let mut trial = Trial::new(InjectorApp::new(Config::default()), |_, _| {});
+        let (app, ui) = (&mut trial.app, &mut trial.ui);
+        app.settings = Some(SettingsWriter::with_save(
+            app.background_tx.clone(),
+            |config| {
+                assert_eq!(config.split_ratio, 0.42);
+                Ok(())
+            },
+        ));
+        let (changed, _) = app.apply_ui_command(UiCommand::SetSplitRatio(0.42));
+        app.apply_ui_command(UiCommand::RequestClose);
+        app.finish_frame(ui, changed);
+        assert!(matches!(app.close_after_save, Some(CloseAfterSave::Waiting)));
+        assert!(!ui.quitting());
+        assert!(ui.wake_in().is_some());
+
+        app.apply_background_message(ui, BackgroundMessage::SettingsSaved(0, Ok(())));
+        app.apply_ui_command(UiCommand::RequestClose);
+        app.finish_frame(ui, false);
+        assert!(!ui.quitting());
+        assert!(matches!(app.close_after_save, Some(CloseAfterSave::Waiting)));
+
+        let saved = app
+            .background_rx
+            .recv_timeout(Duration::from_secs(3))
+            .unwrap();
+        app.apply_background_message(ui, saved);
+        ui.run(&mut |ui| app.finish_frame(ui, false));
+        assert!(!ui.quitting());
+        assert!(ui.wake_in().is_some());
+        assert!(matches!(
+            app.close_after_save,
+            Some(CloseAfterSave::SavedAt(_))
+        ));
+
+        app.close_after_save = Some(CloseAfterSave::SavedAt(Instant::now()));
+        app.finish_frame(ui, false);
+        assert!(ui.quitting());
+    }
+
+    #[test]
+    fn save_failure_cancels_close_even_if_close_is_clicked_again_in_that_frame() {
+        let mut trial = Trial::new(InjectorApp::new(Config::default()), |_, _| {});
+        let (app, ui) = (&mut trial.app, &mut trial.ui);
+        app.settings = Some(SettingsWriter::with_save(
+            app.background_tx.clone(),
+            |_| Err("disk full".into()),
+        ));
+        app.apply_ui_command(UiCommand::RequestClose);
+        app.finish_frame(ui, true);
+        assert!(!ui.quitting());
+
+        let failed = app
+            .background_rx
+            .recv_timeout(Duration::from_secs(3))
+            .unwrap();
+        app.apply_background_message(ui, failed);
+        app.apply_ui_command(UiCommand::RequestClose);
+        app.finish_frame(ui, false);
+        assert!(!ui.quitting());
+        assert!(app.close_after_save.is_none());
+        assert!(app.settings.as_ref().unwrap().unsaved());
+        assert!(app
+            .notices
+            .iter()
+            .any(|notice| notice.level == NoticeLevel::Error && notice.message.contains("disk full")));
+        assert_eq!(ui.wake_in(), Some(Duration::ZERO));
+
+        app.apply_ui_command(UiCommand::RequestClose);
+        app.finish_frame(ui, false);
+        assert!(ui.quitting());
+    }
+
+    #[test]
+    fn native_close_is_cancelled_when_the_same_frame_submits_settings() {
+        let mut trial = Trial::new(InjectorApp::new(Config::default()), |_, _| {});
+        let (app, ui) = (&mut trial.app, &mut trial.ui);
+        app.settings = Some(SettingsWriter::with_save(
+            app.background_tx.clone(),
+            |_| Ok(()),
+        ));
+
+        ui.request_close();
+        app.finish_frame(ui, true);
+        assert!(ui.take_closing().unwrap().is_err());
+        assert!(!ui.quitting());
+        assert!(matches!(app.close_after_save, Some(CloseAfterSave::Waiting)));
+    }
+
+    #[test]
     fn in_flight_icon_is_not_requeued_and_absent_result_is_discarded() {
         let mut trial = Trial::new(InjectorApp::new(Config::default()), |_, _| {});
         let (app, ui) = (&mut trial.app, &mut trial.ui);
         let (requests, rx) = mpsc::channel();
         let (tx, results) = mpsc::channel();
         app.icon_worker = Some(icon_loader::Worker { requests, results });
+        app.app_icon = Some(IconState::Ready(None));
         let path = PathBuf::from("test.exe");
         let rows = vec![ProcessInfo {
             name: "test.exe".into(),
@@ -631,5 +1020,33 @@ mod tests {
         tx.send((rx.try_recv().unwrap(), None)).unwrap();
         app.poll_icons(ui);
         assert!(!app.request_icons(), "a live path caches a negative result");
+    }
+
+    #[test]
+    fn selection_after_a_process_disappears_requires_a_unique_match() {
+        let mut app = InjectorApp::new(Config::default());
+        app.is_loading_processes = false;
+        let cases: [(&[(&str, u32)], Option<u32>, bool); 4] = [
+            (&[("Beta.exe", 1)], None, false),
+            (&[("ALPHA.EXE", 4)], Some(4), false),
+            (&[("Alpha.exe", 4), ("alpha.exe", 5)], None, true),
+            (&[("Alpha.exe", 1), ("Alpha.exe", 4)], Some(1), false),
+        ];
+        for (rows, expected, ambiguous) in cases {
+            app.selected_process = Some(1);
+            app.config.last_selected_app = Some("Alpha.exe".into());
+            app.processes = rows
+                .iter()
+                .map(|&(name, pid)| ProcessInfo {
+                    name: name.into(),
+                    pid,
+                    exe: Default::default(),
+                })
+                .collect();
+            app.resolve_selection();
+            assert_eq!(app.selected_process, expected, "{rows:?}");
+            assert_eq!(app.multiple_matches(), ambiguous, "{rows:?}");
+            assert_eq!(app.can_inject(), expected.is_some(), "{rows:?}");
+        }
     }
 }

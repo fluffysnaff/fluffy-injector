@@ -1,6 +1,10 @@
+[workspace]
+members = [".", "crates/fluffy-ui"]
+resolver = "2"
+
 [package]
 name = "fluffy_injector"
-version = "0.6.0"
+version = "0.7.0"
 edition = "2021"
 
 [[bin]]
@@ -9,7 +13,8 @@ path = "src/main.rs"
 bench = false
 
 [dependencies]
-taut = "0.3"
+fluffy-ui = { path = "crates/fluffy-ui" }
+taut = { version = "1.0", features = ["gpu", "gpu-draw", "woff2", "cff"] }
 wraith-rs = { version = "0.1.8", default-features = false, features = ["std", "remote", "manual-map"] }
 windows = { version = "0.62", features = [
     "Win32_Foundation",
@@ -22,6 +27,7 @@ windows = { version = "0.62", features = [
     "Win32_UI_WindowsAndMessaging",
     "Win32_Graphics_Gdi",
     "Win32_UI_Shell",
+    "Win32_Storage_FileSystem",
     "Win32_Security",
     "Win32_System_Console"
 ] }

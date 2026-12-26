@@ -20,7 +20,7 @@ jobs:
         run: rustup toolchain install
 
       - name: Run tests
-        run: cargo test
+        run: cargo test --workspace
 
       - name: Build release
         run: cargo build --release

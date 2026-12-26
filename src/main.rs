@@ -6,11 +6,11 @@ mod cli;
 mod core;
 mod models;
 mod settings;
-mod ui;
 
 use crate::app::InjectorApp;
-use crate::models::{Config, ToastLevel, APP_NAME, DEFAULT_WINDOW_SIZE, MIN_WINDOW_SIZE};
-use taut::{Window, WindowPlacement};
+use crate::models::{Config, APP_NAME};
+use fluffy_ui::{window_config, NoticeLevel, MIN_WINDOW_SIZE};
+use taut::WindowPlacement;
 
 fn main() {
     if let Some(code) = cli::run() {
@@ -46,20 +46,11 @@ fn run_gui() {
             maximized: place.maximized,
         });
     // With no explicit icons, taut uses the multi-size icon embedded by build.rs.
-    let window = Window {
-        title: APP_NAME,
-        width: DEFAULT_WINDOW_SIZE[0],
-        height: DEFAULT_WINDOW_SIZE[1],
-        min_width: MIN_WINDOW_SIZE[0],
-        min_height: MIN_WINDOW_SIZE[1],
-        screen: Some(0),
-        ..Default::default()
-    }
-    .with_placement(placement);
+    let window = window_config(APP_NAME, placement);
     let mut app = InjectorApp::new(config);
     app.settings_writable = settings_writable;
     if let Some(warning) = warning {
-        app.add_toast(ToastLevel::Error, warning);
+        app.add_toast(NoticeLevel::Error, warning);
     }
     taut::run(window, move |ui| app.describe(ui));
 }
