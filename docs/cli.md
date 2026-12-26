@@ -38,8 +38,28 @@ Options can come before or after the process.
 | --- | --- |
 | `-c`, `--copy` | Inject a temporary copy so the original DLL stays free to rebuild. |
 | `-r`, `--random` | Give that copy a random file name. Implies `--copy`. |
+| `-m`, `--method <m>` | Injection method: `standard` (default), `nt`, `hijack`, `apc`, `ldr`, or `manualmap`. |
+| `--manual-map` | Shorthand for `--method manualmap`. |
+| `--erase-header` | After a manual map, zero the mapped PE headers in the target (cloaking). Ignored by the other methods. |
 | `-n`, `--name`, `-p`, `--pid` | Optional labels before the process name or PID. |
 | `-h`, `--help` | Print usage and exit. Use it as the first argument. |
+
+## Methods
+
+| Method | What it does |
+| --- | --- |
+| `standard` | `CreateRemoteThread` calls `LoadLibraryW`. Simple and compatible; the default. |
+| `nt` | `NtCreateThreadEx` calls `LoadLibraryW`. Skips the `CreateRemoteThread` shim and the thread-creation callback that some protections watch. |
+| `hijack` | Suspends one existing target thread, redirects it through a stub that calls `LoadLibraryW`, then resumes it where it was. Creates no new thread. |
+| `apc` | Queues a user-mode APC to every target thread that calls `LoadLibraryW`. It runs when a thread next enters an alertable wait, so a busy target with no alertable wait may not load the DLL. |
+| `ldr` | A stub calls `ntdll!LdrLoadDll` directly instead of `kernel32!LoadLibraryW`. |
+| `manualmap` | Builds and relocates the image here, resolves its imports, then runs it in the target without the Windows loader. The module is left out of the target's loader lists, and the DLL file is never handed to the loader, so it is never locked. |
+
+All methods load 64-bit DLLs into 64-bit targets only; a 32-bit target is rejected with a clear error.
+
+The `standard`, `nt`, `hijack`, `apc`, and `ldr` methods use the Windows loader, so they honor `--copy` and `--random` and resolve imports in the target normally.
+
+Manual map resolves imports from this process. That is correct for forwarded exports and every shared system DLL. A non-system dependency that the target relocates to a different address than this injector is not supported; use `standard` for such a DLL. Manual map ignores `--copy` and `--random`. Add `--erase-header` to zero the mapped PE headers after the entry point runs, leaving less for a header scan to find.
 
 ## Temporary copies
 

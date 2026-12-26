@@ -2,6 +2,18 @@
 
 Changes that affect people who use or build Fluffy Injector. Dates are release tag dates.
 
+## 0.6.0 - 2026-12-26
+
+### Added
+
+- Choose how a DLL loads, in the app or with `--method`. Six methods: **Standard** (the previous `LoadLibraryW` path), **Stealth thread** (`NtCreateThreadEx`), **Thread hijack** (redirect an existing target thread, creating no new thread), **Queue APC** (`QueueUserAPC` to every target thread), **Ldr load** (call `ntdll!LdrLoadDll` directly), and **Manual map**, which builds and relocates the image itself and runs it without the Windows loader, so the module leaves no entry in the loader lists and the DLL file is never locked.
+- `--erase-header` (an "Erase PE headers" checkbox in the app) zeros the mapped PE headers in the target after a manual map, so a header scan finds less.
+- A 32-bit target is now rejected up front with a clear error instead of failing partway. All methods support 64-bit targets only.
+
+### Changed
+
+- The process list scans every 2 seconds while the window is unfocused and every 5 seconds while it is minimized, instead of twice a second always, and scans at once when the window regains focus. This lowers idle CPU use.
+
 ## 0.5.1 - 2026-11-25
 
 ### Fixed

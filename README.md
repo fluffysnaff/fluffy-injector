@@ -104,7 +104,7 @@ Two things to know about `--copy`:
 
 ## How the needle works
 
-Fluffy Injector uses the documented Windows loader. All of it is in one short file, [`injector.rs`](src/core/injector.rs):
+The default **Standard** method uses the documented Windows loader. Its core is one short file, [`injector.rs`](src/core/injector.rs):
 
 1. Open the target process with only the five access rights that injection needs.
 2. If a DLL with the same file name is already loaded, report success and stop. `--copy` uses a new name, so it always loads your latest build.
@@ -112,7 +112,20 @@ Fluffy Injector uses the documented Windows loader. All of it is in one short fi
 4. Start a thread there that calls `LoadLibraryW` with that path.
 5. Wait up to 30 seconds for the thread, then report success or the error.
 
-**Know the limits.** It loads 64-bit DLLs into 64-bit processes. If the target runs as administrator, run Fluffy Injector as administrator too. It does not manually map DLLs, hide them, or bypass protected processes and anti-cheat software. Use it on programs you own or have permission to modify.
+### Choose how it loads
+
+Pick the method in the app, or pass `--method` on the command line.
+
+| Method | How it loads |
+| --- | --- |
+| **Standard** | `CreateRemoteThread` calls `LoadLibraryW`. Simple and compatible. |
+| **Stealth thread** | `NtCreateThreadEx` calls `LoadLibraryW`, skipping the `CreateRemoteThread` shim and the thread-creation callback some protections watch. |
+| **Thread hijack** | Suspends an existing target thread, redirects it through a stub that calls `LoadLibraryW`, then resumes it where it was. No new thread is created. |
+| **Queue APC** | Queues a user-mode APC to every target thread. It runs when a thread next enters an alertable wait, so a busy target with no alertable wait may not load the DLL. |
+| **Ldr load** | A stub calls `ntdll!LdrLoadDll` directly instead of going through `kernel32!LoadLibraryW`. |
+| **Manual map** | Fluffy Injector maps and relocates the image itself, resolves its imports, and runs it without the Windows loader. The module never appears in the target's loader lists, and the DLL file is never opened by the loader, so it stays free to rebuild with no temporary copy. Turn on **Erase PE headers** to zero the mapped headers after it runs, leaving less for a header scan. |
+
+**Know the limits.** It loads 64-bit DLLs into 64-bit processes, and rejects a 32-bit target with a clear message. If the target runs as administrator, run Fluffy Injector as administrator too. Manual map resolves imports from the injector, which is correct for system DLLs and forwarded exports; a non-system dependency that the target relocates to a different address is not supported, so use Standard for those. Fluffy Injector does not bypass protected processes or anti-cheat software. Use it on programs you own or have permission to modify.
 
 ## Join in
 
